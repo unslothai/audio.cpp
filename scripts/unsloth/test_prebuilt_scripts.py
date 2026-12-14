@@ -44,7 +44,7 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self.bin = self.tmp / "bin"
         self.src = self.tmp / "src"
         (self.bin / "licenses" / "espeak-ng").mkdir(parents=True)
-        (self.src / "tools" / "cmake").mkdir(parents=True)
+        (self.src / "cmake").mkdir(parents=True)
         # Any runnable ELF stands in for the server; its closure is the host's libc.
         shutil.copy2(shutil.which("true"), self.bin / "audiocpp_server")
         (self.bin / "espeak-ng-data.bin").write_bytes(b"\0" * 64)
@@ -53,14 +53,25 @@ class PrebuiltScriptsTest(unittest.TestCase):
         (self.bin / "licenses" / "espeak-ng" / "espeak-ng-1.52.0.tar.gz").write_bytes(b"src")
         (self.bin / "licenses" / "espeak-ng" / "espeak_patch.cmake").write_text("patch")
         (self.src / "LICENSE").write_text("Apache-2.0")
-        (self.src / "tools" / "cmake" / "espeak_static.cmake").write_text(
-            "ExternalProject_Add(x\n"
-            "    URL https://codeload.github.com/espeak-ng/espeak-ng/tar.gz/refs/tags/1.52.0\n"
-            "    URL_HASH SHA256=" + "ab" * 32 + "\n")
+        self._recipe("cmake", "1.52.0")
         self.dist = self.tmp / "dist"
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _recipe(self, rel, version):
+        path = self.src / rel / "espeak_static.cmake"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "ExternalProject_Add(x\n"
+            f"    URL https://codeload.github.com/espeak-ng/espeak-ng/tar.gz/refs/tags/{version}\n"
+            "    URL_HASH SHA256=" + "ab" * 32 + "\n")
+        return path
+
+    def _espeak_source_txt(self):
+        asset = self.dist / f"audio-{TAG}-bin-ubuntu-x64-cpu.tar.gz"
+        with tarfile.open(asset) as t:
+            return t.extractfile("licenses/espeak-ng/SOURCE.txt").read().decode()
 
     def package(self, accel="cpu", os_name="linux", extra=()):
         argv = ["--bin-dir", str(self.bin), "--src-dir", str(self.src), "--out-dir", str(self.dist),
@@ -68,13 +79,20 @@ class PrebuiltScriptsTest(unittest.TestCase):
                 "--accel", accel, "--espeak-commit", ESPEAK, "--no-run", *extra]
         return _quiet(pb.main, argv)[0]
 
-    def _source_with_espeak_pin(self, digest):
+    def _source_with_espeak_pin(self, digest, rel="cmake/espeak_static.cmake"):
+        self._source_with_recipes({rel: digest})
+
+    def _source_with_recipes(self, pins):
+        """Source tarball holding one eSpeak-ng recipe per {path below audio.cpp/: sha256}."""
         self.dist.mkdir(exist_ok=True)
-        recipe = self.tmp / "espeak_static.cmake"
-        recipe.write_text(
-            "    URL file://%s/refs/tags/1.52.0\n    URL_HASH SHA256=%s\n" % (self.tmp, digest))
+        (self.tmp / "LICENSE").write_text("Apache-2.0")
         with tarfile.open(self.dist / f"audio.cpp-source-{TAG}.tar.gz", "w:gz") as t:
-            t.add(recipe, arcname="audio.cpp/tools/cmake/espeak_static.cmake")
+            t.add(self.tmp / "LICENSE", arcname="audio.cpp/LICENSE")
+            for i, (rel, digest) in enumerate(pins.items()):
+                recipe = self.tmp / f"espeak_static.{i}.cmake"
+                recipe.write_text(
+                    "    URL file://%s/refs/tags/1.52.0\n    URL_HASH SHA256=%s\n" % (self.tmp, digest))
+                t.add(recipe, arcname=f"audio.cpp/{rel}")
         (self.tmp / "refs/tags").mkdir(parents=True, exist_ok=True)
         (self.tmp / "refs/tags/1.52.0").write_bytes(b"espeak")
 
@@ -88,6 +106,44 @@ class PrebuiltScriptsTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             _quiet(pb.main, argv)
         self.assertFalse((self.dist / pb.espeak_source_asset(TAG)).exists())
+
+    def test_espeak_source_reads_both_recipe_layouts(self):
+        good = hashlib.sha256(b"espeak").hexdigest()
+        argv = ["--emit-espeak-source", "--dist", str(self.dist), "--tag", TAG]
+        for rel in ("cmake/espeak_static.cmake", "tools/cmake/espeak_static.cmake"):
+            with self.subTest(rel=rel):
+                self._source_with_espeak_pin(good, rel)
+                self.assertEqual(_quiet(pb.main, argv)[0], 0)
+                (self.dist / pb.espeak_source_asset(TAG)).unlink()
+        # Both present: the current cmake/ recipe wins; the stale pin would fail the hash.
+        self._source_with_recipes({"cmake/espeak_static.cmake": good,
+                                   "tools/cmake/espeak_static.cmake": "0" * 64})
+        self.assertEqual(_quiet(pb.main, argv)[0], 0)
+
+    def test_espeak_source_needs_the_recipe_at_its_exact_path(self):
+        argv = ["--emit-espeak-source", "--dist", str(self.dist), "--tag", TAG]
+        good = hashlib.sha256(b"espeak").hexdigest()
+        for pins in ({"external/x/cmake/espeak_static.cmake": good}, {}):
+            with self.subTest(pins=list(pins)):
+                self._source_with_recipes(pins)
+                with self.assertRaises(SystemExit):
+                    _quiet(pb.main, argv)
+                self.assertFalse((self.dist / pb.espeak_source_asset(TAG)).exists())
+
+    def test_package_reads_both_recipe_layouts(self):
+        (self.src / "cmake" / "espeak_static.cmake").unlink()
+        self._recipe("tools/cmake", "1.51.0")
+        self.assertEqual(self.package(), 0)
+        self.assertIn("eSpeak-ng version: 1.51.0", self._espeak_source_txt())
+        self._recipe("cmake", "1.52.0")
+        shutil.rmtree(self.dist)
+        self.assertEqual(self.package(), 0)
+        self.assertIn("eSpeak-ng version: 1.52.0", self._espeak_source_txt())
+        for rel in ("cmake", "tools/cmake"):
+            (self.src / rel / "espeak_static.cmake").unlink()
+        shutil.rmtree(self.dist)
+        with self.assertRaises(SystemExit):
+            self.package()
 
     def test_package_layout_and_info(self):
         self.assertEqual(self.package(), 0)
@@ -243,26 +299,37 @@ class PrebuiltScriptsTest(unittest.TestCase):
         with zipfile.ZipFile(out) as z:
             self.assertEqual(z.getinfo("audiocpp_server.exe").external_attr >> 16, 0o755)
 
-    def test_stamp_script(self):
-        cm = self.tmp / "stamp"
+    def _stamp_tree(self, name, patch_dir):
+        cm = self.tmp / name
         cm.mkdir()
         (cm / "CMakeLists.txt").write_text(
             'set(AUDIOCPP_GIT_SHA "unknown")\nset(AUDIOCPP_GIT_DATE "unknown")\nif (GIT_FOUND)\nendif()\n')
-        patch = cm / "tools/cmake/espeak_patch.cmake"
-        patch.parent.mkdir(parents=True)
-        patch.write_text(
-            '# upstream behavior stays\n# BEGIN UNSLOTH_WINDOWS_COMPAT\n# obsolete\n# END UNSLOTH_WINDOWS_COMPAT\n')
+        patch = cm / patch_dir / "espeak_patch.cmake" if patch_dir else None
+        if patch:
+            patch.parent.mkdir(parents=True)
+            patch.write_text(
+                '# upstream behavior stays\n# BEGIN UNSLOTH_WINDOWS_COMPAT\n# obsolete\n# END UNSLOTH_WINDOWS_COMPAT\n')
         r = subprocess.run(["bash", str(HERE / "stamp_source.sh"), str(cm), COMMIT, "2026-09-24"],
                            capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        text = (cm / "CMakeLists.txt").read_text()
-        self.assertIn('set(AUDIOCPP_GIT_SHA "ac16661")', text)
-        self.assertIn('EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git"', text)
-        stamped_patch = patch.read_text()
-        self.assertIn("# upstream behavior stays", stamped_patch)
-        self.assertNotIn("# obsolete", stamped_patch)
-        self.assertIn("#include <io.h>", stamped_patch)
-        self.assertEqual(stamped_patch.count("# BEGIN UNSLOTH_WINDOWS_COMPAT"), 1)
+        return cm, patch, r
+
+    def test_stamp_script(self):
+        for patch_dir in ("cmake", "tools/cmake"):
+            with self.subTest(patch_dir=patch_dir):
+                cm, patch, r = self._stamp_tree("stamp-" + patch_dir.replace("/", "-"), patch_dir)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                text = (cm / "CMakeLists.txt").read_text()
+                self.assertIn('set(AUDIOCPP_GIT_SHA "ac16661")', text)
+                self.assertIn('EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git"', text)
+                stamped_patch = patch.read_text()
+                self.assertIn("# upstream behavior stays", stamped_patch)
+                self.assertNotIn("# obsolete", stamped_patch)
+                self.assertIn("#include <io.h>", stamped_patch)
+                self.assertEqual(stamped_patch.count("# BEGIN UNSLOTH_WINDOWS_COMPAT"), 1)
+        # No eSpeak patch at all: fail loudly instead of building without the Windows block.
+        _, _, r = self._stamp_tree("stamp-none", None)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("could not find espeak_patch.cmake", r.stderr)
         (cm / "CMakeLists.txt").write_text("project(x)\n")
         r = subprocess.run(["bash", str(HERE / "stamp_source.sh"), str(cm), COMMIT, "2026-09-24"],
                            capture_output=True, text=True)
