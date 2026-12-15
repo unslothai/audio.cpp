@@ -217,6 +217,13 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self.assertIn(pb.MANIFEST_NAME, sha["artifacts"])
         self.assertIn(f"audio.cpp-source-{TAG}.tar.gz", sha["artifacts"])
         self.assertEqual(sha["artifacts"][pb.espeak_source_asset(TAG)]["kind"], "source")
+        # --cufft-only needs exactly one cuFFT DLL, and a runtime dir.
+        (rt / "cufft64_12.dll").unlink()
+        with self.assertRaises(SystemExit):
+            _quiet(pb.main, ["--cudart-dir", str(rt), "--out-dir", str(self.dist), "--tag", TAG,
+                             "--arch", "x64", "--accel", "cuda13", "--cufft-only"])
+        with self.assertRaises(SystemExit):
+            _quiet(pb.main, ["--out-dir", str(self.dist), "--tag", TAG, "--cufft-only"])
         # A stray DLL in the runtime dir is refused.
         (rt / "nvrtc64_130_0.dll").write_bytes(b"MZ")
         with self.assertRaises(SystemExit):
@@ -227,6 +234,11 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self.assertEqual(self.package(), 0)
         with self.assertRaises(SystemExit):
             _quiet(pb.main, ["--emit-manifest", "--dist", str(self.dist), "--tag", "v9-unsloth.1",
+                             "--upstream-tag", UT, "--commit", COMMIT])
+        # A leftover runtime zip from another tag is refused too.
+        (self.dist / "audio-v9-unsloth.1-cufft-windows-arm64-cuda13.zip").write_bytes(b"PK")
+        with self.assertRaises(SystemExit):
+            _quiet(pb.main, ["--emit-manifest", "--dist", str(self.dist), "--tag", TAG,
                              "--upstream-tag", UT, "--commit", COMMIT])
 
     def test_validate_static_pass_and_branding_fail(self):

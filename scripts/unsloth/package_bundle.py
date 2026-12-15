@@ -488,8 +488,8 @@ def do_cudart(a: argparse.Namespace) -> int:
     kind = "cufft" if a.cufft_only else "cudart"
     if a.cufft_only:
         dlls = [p for p in dlls if p.name.lower().startswith("cufft64_")]
-        if not dlls:
-            die(f"no cufft64_*.dll in {src}")
+        if len(dlls) != 1:
+            die(f"expected one cufft64_*.dll in {src}, found {len(dlls)}")
     name = f"audio-{a.tag}-{kind}-windows-{a.arch}-{a.accel}.zip"
     if not CUDART_RE.match(name):
         die(f"{name} breaks the cudart naming contract")
@@ -563,6 +563,8 @@ def do_aggregate(a: argparse.Namespace) -> int:
                              "upstream_tag": a.upstream_tag}
     for r in runtimes:
         m = CUDART_RE.match(r.name)
+        if m.group("tag") != a.tag:
+            die(f"{r.name} is not tagged {a.tag}")
         digest = sha256_file(r)
         kind = "cuda-runtime" if m.group("kind") == "cudart" else "cuda-runtime-cufft"
         artifacts.append({"asset": r.name, "kind": kind, "os": "windows", "arch": m.group("arch"),
@@ -617,6 +619,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--espeak-commit", help="eSpeak-ng commit of the tag the build fetched (40 hex)")
     ap.add_argument("--no-run", action="store_true", help="do not run --version (GPU-less runner)")
     a = ap.parse_args(argv)
+    if a.cufft_only and not a.cudart_dir:
+        die("--cufft-only needs --cudart-dir")
     if a.emit_espeak_source:
         return emit_espeak_source(Path(a.dist), a.tag)
     if a.emit_manifest or a.emit_sha256:

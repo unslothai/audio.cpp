@@ -320,7 +320,7 @@ jobs:
             throw "build_windows.ps1 mentions AUDIOCPP_STATIC_ESPEAK without a -StaticEspeak switch; review it"
           }
           $cpuArch = '${{ matrix.cpu_arch }}'
-          if ($cpuArch -eq 'all' -and $text -notmatch '"all"') {
+          if ($cpuArch -eq 'all' -and $text -notmatch '\[ValidateSet\([^)]*[''"]all[''"][^)]*\)\]\s*\[string\]\$CpuArch') {
             # Tags before v0.9.7 have no runtime-dispatched variants in the script.
             Write-Host '::warning::build_windows.ps1 has no -CpuArch all at this tag; building the baseline CPU'
             $cpuArch = 'baseline'
