@@ -218,11 +218,17 @@ def curate(os_name: str, bin_dir: Path, stage: Path) -> list[str]:
     return sorted(p.name for p in stage.iterdir())
 
 
+# Upstream moved the eSpeak-ng recipe from tools/cmake/ to cmake/ in v0.9.7.
+# Newest layout first; older tags are still buildable by hand.
+ESPEAK_RECIPES = ("cmake/espeak_static.cmake", "tools/cmake/espeak_static.cmake")
+
+
 def _espeak_meta(src: Path) -> dict:
     """eSpeak-ng version, tarball URL and sha256 as the build fetched them."""
-    cm = src / "tools" / "cmake" / "espeak_static.cmake"
-    if not cm.is_file():
-        die(f"{cm} not found; cannot describe the eSpeak-ng the bundle links")
+    cm = next((src / rel for rel in ESPEAK_RECIPES if (src / rel).is_file()), None)
+    if cm is None:
+        die(f"could not find espeak_static.cmake under {src}/cmake/ or {src}/tools/cmake/; "
+            "cannot describe the eSpeak-ng the bundle links")
     return _parse_espeak_meta(cm.read_text(encoding="utf-8"), cm)
 
 
@@ -242,9 +248,12 @@ def espeak_source_asset(tag: str) -> str:
 def emit_espeak_source(dist: Path, tag: str) -> int:
     archive = dist / f"audio.cpp-source-{tag}.tar.gz"
     with tarfile.open(archive) as t:
-        member = next((m for m in t.getmembers() if m.name.endswith("/tools/cmake/espeak_static.cmake")), None)
+        # Members sit under one top-level directory (audio.cpp-<tag>/); match the
+        # recipe paths below it exactly so a nested copy is never picked.
+        by_rel = {m.name.split("/", 1)[1]: m for m in t.getmembers() if m.isfile() and "/" in m.name}
+        member = next((by_rel[rel] for rel in ESPEAK_RECIPES if rel in by_rel), None)
         if member is None:
-            die(f"{archive.name} has no tools/cmake/espeak_static.cmake")
+            die(f"could not find cmake/espeak_static.cmake or tools/cmake/espeak_static.cmake in {archive.name}")
         espeak = _parse_espeak_meta(t.extractfile(member).read().decode("utf-8"), member.name)
     with urllib.request.urlopen(espeak["url"], timeout=120) as response:
         data = response.read()

@@ -83,13 +83,21 @@ class ExportedCudaProbeTest(unittest.TestCase):
             (source / "CMakeLists.txt").write_text(
                 'set(AUDIOCPP_GIT_SHA "unknown")\nset(AUDIOCPP_GIT_DATE "unknown")\n'
                 'if (GIT_FOUND)\nendif()\n', newline="\n")
-            # Model the immutable upstream tree, before the tooling overlay.
+            # The stamp also merges the tooling eSpeak block into upstream's patch.
+            (source / "cmake").mkdir()
+            (source / "cmake/espeak_patch.cmake").write_text("# upstream eSpeak patch\n", newline="\n")
+            # Model the immutable upstream tree, before the tooling overlay. The
+            # tooling copy keeps the repo layout stamp_source.sh resolves against.
             tooling = root / "tooling"
-            (tooling / "patches").mkdir(parents=True)
-            patch = tooling / "patches/cuda-runtime-capability-probe.patch"
+            scripts = tooling / "scripts/unsloth"
+            (scripts / "patches").mkdir(parents=True)
+            patch = scripts / "patches/cuda-runtime-capability-probe.patch"
             patch.write_text((ROOT / "scripts/unsloth/patches" / patch.name).read_text(), newline="\n")
-            stamp = tooling / "stamp_source.sh"
+            stamp = scripts / "stamp_source.sh"
             stamp.write_text((ROOT / "scripts/unsloth/stamp_source.sh").read_text(), newline="\n")
+            espeak = tooling / "tools/cmake/espeak_patch.cmake"
+            espeak.parent.mkdir(parents=True)
+            espeak.write_text((ROOT / "tools/cmake/espeak_patch.cmake").read_text(), newline="\n")
             self.run_command(["git", "-C", str(source), "apply", "--reverse", str(patch)])
             for _ in range(2):  # The source export must also be safe to restamp.
                 self.run_command(["bash", str(stamp), str(source), "a" * 40, "2026-10-26"])

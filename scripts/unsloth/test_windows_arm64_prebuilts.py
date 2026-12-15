@@ -43,12 +43,12 @@ class WindowsArm64PrebuiltTest(unittest.TestCase):
         self.src = self.root / "src"
         self.dist = self.root / "dist"
         (self.bin / "licenses/espeak-ng").mkdir(parents=True)
-        (self.src / "tools/cmake").mkdir(parents=True)
+        (self.src / "cmake").mkdir(parents=True)
         (self.bin / "audiocpp_server.exe").write_bytes(pe(0xAA64))
         (self.bin / "espeak-ng-data.bin").write_bytes(b"data")
         (self.bin / "licenses/espeak-ng/COPYING").write_text("GPL-3.0-or-later")
         (self.src / "LICENSE").write_text("Apache-2.0")
-        (self.src / "tools/cmake/espeak_static.cmake").write_text(
+        (self.src / "cmake/espeak_static.cmake").write_text(
             "URL https://codeload.github.com/espeak-ng/espeak-ng/tar.gz/refs/tags/1.52.0\n"
             f"URL_HASH SHA256={'c' * 64}\n")
 

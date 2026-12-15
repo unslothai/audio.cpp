@@ -44,17 +44,21 @@ printf '%s\n' "$COMMIT" > "$SRC/UNSLOTH_SOURCE_COMMIT"
 # Carry only our Windows compatibility block into that ONE source export,
 # preserving the rest of upstream's eSpeak patch for every platform. The GPL
 # source note includes the actual patch next to the finished server.
-ESPEAK_PATCH="$SRC/tools/cmake/espeak_patch.cmake"
-if [ -f "$ESPEAK_PATCH" ]; then
-  TOOLING_PATCH="$(dirname "${BASH_SOURCE[0]}")/../../tools/cmake/espeak_patch.cmake"
-  grep -q '^# BEGIN UNSLOTH_WINDOWS_COMPAT$' "$TOOLING_PATCH"
-  grep -q '^# END UNSLOTH_WINDOWS_COMPAT$' "$TOOLING_PATCH"
-  WINDOWS_COMPAT="$(sed -n '/^# BEGIN UNSLOTH_WINDOWS_COMPAT$/,/^# END UNSLOTH_WINDOWS_COMPAT$/p' "$TOOLING_PATCH")"
-  sed -i.bak '/^# BEGIN UNSLOTH_WINDOWS_COMPAT$/,/^# END UNSLOTH_WINDOWS_COMPAT$/d' "$ESPEAK_PATCH"
-  rm -f "$ESPEAK_PATCH.bak"
-  printf '\n' >> "$ESPEAK_PATCH"
-  printf '%s\n' "$WINDOWS_COMPAT" >> "$ESPEAK_PATCH"
-fi
+# Upstream keeps it in cmake/ since v0.9.7 and in tools/cmake/ before. A tree
+# with neither fails here rather than building Windows without the block.
+ESPEAK_PATCH=""
+for d in cmake tools/cmake; do
+  if [ -f "$SRC/$d/espeak_patch.cmake" ]; then ESPEAK_PATCH="$SRC/$d/espeak_patch.cmake"; break; fi
+done
+[ -n "$ESPEAK_PATCH" ] || { echo "could not find espeak_patch.cmake under $SRC/cmake/ or $SRC/tools/cmake/" >&2; exit 1; }
+TOOLING_PATCH="$(dirname "${BASH_SOURCE[0]}")/../../tools/cmake/espeak_patch.cmake"
+grep -q '^# BEGIN UNSLOTH_WINDOWS_COMPAT$' "$TOOLING_PATCH"
+grep -q '^# END UNSLOTH_WINDOWS_COMPAT$' "$TOOLING_PATCH"
+WINDOWS_COMPAT="$(sed -n '/^# BEGIN UNSLOTH_WINDOWS_COMPAT$/,/^# END UNSLOTH_WINDOWS_COMPAT$/p' "$TOOLING_PATCH")"
+sed -i.bak '/^# BEGIN UNSLOTH_WINDOWS_COMPAT$/,/^# END UNSLOTH_WINDOWS_COMPAT$/d' "$ESPEAK_PATCH"
+rm -f "$ESPEAK_PATCH.bak"
+printf '\n' >> "$ESPEAK_PATCH"
+printf '%s\n' "$WINDOWS_COMPAT" >> "$ESPEAK_PATCH"
 
 # NO_VMM removes ggml's transitive driver linkage. Probe capabilities through
 # the already-linked CUDA runtime so GPU-less runners can still load the build.

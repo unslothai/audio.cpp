@@ -206,10 +206,16 @@ jobs:
           DATE="$(git -C audio-src show -s --format=%cs HEAD)"
           bash tooling/scripts/unsloth/stamp_source.sh audio-src "$COMMIT" "$DATE"
 
-          # The eSpeak-ng the build fetches (tools/cmake/espeak_static.cmake),
-          # pinned to its commit for the GPL source note in every bundle.
+          # The eSpeak-ng the build fetches (cmake/espeak_static.cmake since
+          # upstream v0.9.7, tools/cmake/ before), pinned to its commit for the
+          # GPL source note in every bundle.
+          ESPEAK_RECIPE=""
+          for d in cmake tools/cmake; do
+            if [ -f "audio-src/$d/espeak_static.cmake" ]; then ESPEAK_RECIPE="audio-src/$d/espeak_static.cmake"; break; fi
+          done
+          [ -n "$ESPEAK_RECIPE" ] || { echo "could not find espeak_static.cmake under cmake/ or tools/cmake/" >&2; exit 1; }
           ESPEAK_TAG="$(sed -nE 's|^[[:space:]]*URL[[:space:]]+https://codeload.github.com/espeak-ng/espeak-ng/tar.gz/refs/tags/([^[:space:]]+)$|\1|p' \
-            audio-src/tools/cmake/espeak_static.cmake)"
+            "$ESPEAK_RECIPE")"
           [ -n "$ESPEAK_TAG" ] || { echo "could not read the eSpeak-ng tag from espeak_static.cmake" >&2; exit 1; }
           ESPEAK_COMMIT="$(git ls-remote https://github.com/espeak-ng/espeak-ng "refs/tags/${ESPEAK_TAG}^{}" | cut -f1)"
           [ -n "$ESPEAK_COMMIT" ] || ESPEAK_COMMIT="$(git ls-remote https://github.com/espeak-ng/espeak-ng "refs/tags/${ESPEAK_TAG}" | cut -f1)"
