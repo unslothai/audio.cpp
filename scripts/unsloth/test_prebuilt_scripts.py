@@ -200,6 +200,10 @@ class PrebuiltScriptsTest(unittest.TestCase):
             (rt / n).write_bytes(b"MZ")
         self.assertEqual(_quiet(pb.main, ["--cudart-dir", str(rt), "--out-dir", str(self.dist), "--tag", TAG,
                                           "--arch", "x64", "--accel", "cuda13"])[0], 0)
+        self.assertEqual(_quiet(pb.main, ["--cudart-dir", str(rt), "--out-dir", str(self.dist), "--tag", TAG,
+                                          "--arch", "x64", "--accel", "cuda13", "--cufft-only"])[0], 0)
+        with zipfile.ZipFile(self.dist / f"audio-{TAG}-cufft-windows-x64-cuda13.zip") as z:
+            self.assertEqual(z.namelist(), ["cufft64_12.dll"])
         (self.dist / f"audio.cpp-source-{TAG}.tar.gz").write_bytes(b"src")
         (self.dist / pb.espeak_source_asset(TAG)).write_bytes(b"espeak")
         self.assertEqual(_quiet(pb.main, ["--emit-manifest", "--emit-sha256", "--dist", str(self.dist),
@@ -207,7 +211,9 @@ class PrebuiltScriptsTest(unittest.TestCase):
         man = json.loads((self.dist / pb.MANIFEST_NAME).read_text())
         sha = json.loads((self.dist / pb.SHA256_NAME).read_text())
         kinds = sorted(a["kind"] for a in man["artifacts"])
-        self.assertEqual(kinds, ["bundle", "cuda-runtime"])
+        self.assertEqual(kinds, ["bundle", "cuda-runtime", "cuda-runtime-cufft"])
+        self.assertEqual(sha["artifacts"][f"audio-{TAG}-cufft-windows-x64-cuda13.zip"]["kind"],
+                         "windows-x64-cuda13-cuda-runtime-cufft")
         self.assertIn(pb.MANIFEST_NAME, sha["artifacts"])
         self.assertIn(f"audio.cpp-source-{TAG}.tar.gz", sha["artifacts"])
         self.assertEqual(sha["artifacts"][pb.espeak_source_asset(TAG)]["kind"], "source")

@@ -80,7 +80,9 @@ BUNDLE_RE = re.compile(
     r"^audio-(?P<tag>.+)-bin-(?P<os>ubuntu|windows|macos)-(?P<arch>x64|arm64)-"
     r"(?P<accel>[A-Za-z0-9._-]+)\.(?P<ext>tar\.gz|zip)$"
 )
-CUDART_RE = re.compile(r"^audio-(?P<tag>.+)-cudart-windows-(?P<arch>x64|arm64)-(?P<accel>cuda[0-9.]+)\.zip$")
+# "cufft": cuFFT alone, for hosts whose llama.cpp install already carries cudart + cuBLAS (Windows ARM64).
+CUDART_RE = re.compile(
+    r"^audio-(?P<tag>.+)-(?P<kind>cudart|cufft)-windows-(?P<arch>x64|arm64)-(?P<accel>cuda[0-9.]+)\.zip$")
 
 # Never in a bundle: the lean CUDA runtime is the host's (torch) or the
 # companion zip's, and NCCL must not be linked at all.
@@ -483,7 +485,12 @@ def do_cudart(a: argparse.Namespace) -> int:
     stray = sorted(p.name for p in src.glob("*.dll") if p not in dlls)
     if stray:
         die("unexpected DLLs in the CUDA runtime dir: " + ", ".join(stray))
-    name = f"audio-{a.tag}-cudart-windows-{a.arch}-{a.accel}.zip"
+    kind = "cufft" if a.cufft_only else "cudart"
+    if a.cufft_only:
+        dlls = [p for p in dlls if p.name.lower().startswith("cufft64_")]
+        if not dlls:
+            die(f"no cufft64_*.dll in {src}")
+    name = f"audio-{a.tag}-{kind}-windows-{a.arch}-{a.accel}.zip"
     if not CUDART_RE.match(name):
         die(f"{name} breaks the cudart naming contract")
     out = Path(a.out_dir)
@@ -557,10 +564,11 @@ def do_aggregate(a: argparse.Namespace) -> int:
     for r in runtimes:
         m = CUDART_RE.match(r.name)
         digest = sha256_file(r)
-        artifacts.append({"asset": r.name, "kind": "cuda-runtime", "os": "windows", "arch": m.group("arch"),
+        kind = "cuda-runtime" if m.group("kind") == "cudart" else "cuda-runtime-cufft"
+        artifacts.append({"asset": r.name, "kind": kind, "os": "windows", "arch": m.group("arch"),
                           "accel": m.group("accel"), "backend": "cuda", "runtime_line": m.group("accel"),
                           "sha256": digest, "size": r.stat().st_size})
-        sha_index[r.name] = {"kind": f"windows-{m.group('arch')}-{m.group('accel')}-cuda-runtime",
+        sha_index[r.name] = {"kind": f"windows-{m.group('arch')}-{m.group('accel')}-{kind}",
                              "repo": a.source_repo, "sha256": digest, "source_commit": a.commit,
                              "upstream_tag": a.upstream_tag}
     for p in sorted([*dist.glob("audio.cpp-source-*.tar.gz"), *dist.glob("espeak-ng-source-*.tar.gz")]):
@@ -591,6 +599,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dist", help="aggregate: dir holding the built archives")
     ap.add_argument("--out", help="aggregate: dir for the sidecars (default --dist)")
     ap.add_argument("--cudart-dir", help="Windows: dir holding one CUDA line's runtime DLLs")
+    ap.add_argument("--cufft-only", action="store_true", help="with --cudart-dir: package cuFFT alone")
     ap.add_argument("--bin-dir")
     ap.add_argument("--src-dir")
     ap.add_argument("--out-dir")

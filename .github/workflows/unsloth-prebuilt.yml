@@ -346,6 +346,7 @@ jobs:
             "audio-${TAG}-bin-windows-arm64-cpu.zip" \
             "audio-${TAG}-bin-windows-arm64-cuda13.zip" \
             "audio-${TAG}-cudart-windows-arm64-cuda13.zip" \
+            "audio-${TAG}-cufft-windows-arm64-cuda13.zip" \
             "audio-${TAG}-bin-windows-x64-cpu-portable.zip" \
             "audio-${TAG}-bin-windows-x64-vulkan.zip" \
             "audio-${TAG}-bin-windows-x64-cuda12.zip" \
