@@ -83,7 +83,6 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self._source_with_recipes({rel: digest})
 
     def _source_with_recipes(self, pins):
-        """Source tarball holding one eSpeak-ng recipe per {path below audio.cpp/: sha256}."""
         self.dist.mkdir(exist_ok=True)
         (self.tmp / "LICENSE").write_text("Apache-2.0")
         with tarfile.open(self.dist / f"audio.cpp-source-{TAG}.tar.gz", "w:gz") as t:
@@ -201,6 +200,10 @@ class PrebuiltScriptsTest(unittest.TestCase):
             (rt / n).write_bytes(b"MZ")
         self.assertEqual(_quiet(pb.main, ["--cudart-dir", str(rt), "--out-dir", str(self.dist), "--tag", TAG,
                                           "--arch", "x64", "--accel", "cuda13"])[0], 0)
+        self.assertEqual(_quiet(pb.main, ["--cudart-dir", str(rt), "--out-dir", str(self.dist), "--tag", TAG,
+                                          "--arch", "x64", "--accel", "cuda13", "--cufft-only"])[0], 0)
+        with zipfile.ZipFile(self.dist / f"audio-{TAG}-cufft-windows-x64-cuda13.zip") as z:
+            self.assertEqual(z.namelist(), ["cufft64_12.dll"])
         (self.dist / f"audio.cpp-source-{TAG}.tar.gz").write_bytes(b"src")
         (self.dist / pb.espeak_source_asset(TAG)).write_bytes(b"espeak")
         self.assertEqual(_quiet(pb.main, ["--emit-manifest", "--emit-sha256", "--dist", str(self.dist),
@@ -208,10 +211,19 @@ class PrebuiltScriptsTest(unittest.TestCase):
         man = json.loads((self.dist / pb.MANIFEST_NAME).read_text())
         sha = json.loads((self.dist / pb.SHA256_NAME).read_text())
         kinds = sorted(a["kind"] for a in man["artifacts"])
-        self.assertEqual(kinds, ["bundle", "cuda-runtime"])
+        self.assertEqual(kinds, ["bundle", "cuda-runtime", "cuda-runtime-cufft"])
+        self.assertEqual(sha["artifacts"][f"audio-{TAG}-cufft-windows-x64-cuda13.zip"]["kind"],
+                         "windows-x64-cuda13-cuda-runtime-cufft")
         self.assertIn(pb.MANIFEST_NAME, sha["artifacts"])
         self.assertIn(f"audio.cpp-source-{TAG}.tar.gz", sha["artifacts"])
         self.assertEqual(sha["artifacts"][pb.espeak_source_asset(TAG)]["kind"], "source")
+        # --cufft-only needs exactly one cuFFT DLL, and a runtime dir.
+        (rt / "cufft64_12.dll").unlink()
+        with self.assertRaises(SystemExit):
+            _quiet(pb.main, ["--cudart-dir", str(rt), "--out-dir", str(self.dist), "--tag", TAG,
+                             "--arch", "x64", "--accel", "cuda13", "--cufft-only"])
+        with self.assertRaises(SystemExit):
+            _quiet(pb.main, ["--out-dir", str(self.dist), "--tag", TAG, "--cufft-only"])
         # A stray DLL in the runtime dir is refused.
         (rt / "nvrtc64_130_0.dll").write_bytes(b"MZ")
         with self.assertRaises(SystemExit):
@@ -222,6 +234,11 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self.assertEqual(self.package(), 0)
         with self.assertRaises(SystemExit):
             _quiet(pb.main, ["--emit-manifest", "--dist", str(self.dist), "--tag", "v9-unsloth.1",
+                             "--upstream-tag", UT, "--commit", COMMIT])
+        # A leftover runtime zip from another tag is refused too.
+        (self.dist / "audio-v9-unsloth.1-cufft-windows-arm64-cuda13.zip").write_bytes(b"PK")
+        with self.assertRaises(SystemExit):
+            _quiet(pb.main, ["--emit-manifest", "--dist", str(self.dist), "--tag", TAG,
                              "--upstream-tag", UT, "--commit", COMMIT])
 
     def test_validate_static_pass_and_branding_fail(self):
@@ -326,7 +343,6 @@ class PrebuiltScriptsTest(unittest.TestCase):
                 self.assertNotIn("# obsolete", stamped_patch)
                 self.assertIn("#include <io.h>", stamped_patch)
                 self.assertEqual(stamped_patch.count("# BEGIN UNSLOTH_WINDOWS_COMPAT"), 1)
-        # No eSpeak patch at all: fail loudly instead of building without the Windows block.
         _, _, r = self._stamp_tree("stamp-none", None)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("could not find espeak_patch.cmake", r.stderr)

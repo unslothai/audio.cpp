@@ -263,7 +263,9 @@ jobs:
           # the recipe Etherll/audio.cpp shipped. Never the "native" CPU profile:
           # a runner with AVX-512 would ship a binary that faults on older CPUs.
           - { accel: cpu,          kind: script, preset: windows-cpu-release,    cpu_arch: avx2,     llamafile: 'ON',  expect: 'cpu' }
-          - { accel: cpu-portable, kind: script, preset: windows-cpu-release,    cpu_arch: baseline, llamafile: 'OFF', expect: 'cpu' }
+          # Every ggml CPU variant, picked by CPUID at runtime (as the Linux portable and CUDA
+          # bundles): the baseline-only build ran Kokoro ~12x slower than the AVX2 one.
+          - { accel: cpu-portable, kind: script, preset: windows-cpu-release,    cpu_arch: all,      llamafile: 'ON',  expect: 'cpu' }
           - { accel: vulkan,       kind: script, preset: windows-vulkan-release, cpu_arch: avx2,     llamafile: 'ON',  expect: 'cpu,vulkan' }
           # CUDA: direct CMake (the script asserts OpenMP, which the CUDA
           # toolchain cannot configure), GGML_BACKEND_DL so the CUDA kernels
@@ -317,12 +319,19 @@ jobs:
           } else {
             throw "build_windows.ps1 mentions AUDIOCPP_STATIC_ESPEAK without a -StaticEspeak switch; review it"
           }
+          $cpuArch = '${{ matrix.cpu_arch }}'
+          if ($cpuArch -eq 'all' -and $text -notmatch '\[ValidateSet\([^)]*[''"]all[''"][^)]*\)\]\s*\[string\]\$CpuArch') {
+            # Tags before v0.9.7 have no runtime-dispatched variants in the script.
+            Write-Host '::warning::build_windows.ps1 has no -CpuArch all at this tag; building the baseline CPU'
+            $cpuArch = 'baseline'
+          }
           $ErrorActionPreference = 'Continue'
           & $script -Preset '${{ matrix.preset }}' -Target audiocpp_server -DeploymentBuild `
-            -CpuArch '${{ matrix.cpu_arch }}' -Llamafile '${{ matrix.llamafile }}' `
+            -CpuArch $cpuArch -Llamafile '${{ matrix.llamafile }}' `
             -Version '${{ inputs.tag }}' @extra
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "BIN_DIR=$env:GITHUB_WORKSPACE\src\build\${{ matrix.preset }}\bin" | Add-Content $env:GITHUB_ENV
+          if ($cpuArch -eq 'all' -and -not (Get-ChildItem "src\build\${{ matrix.preset }}\bin" -Filter 'ggml-cpu-*.dll')) { throw 'no ggml-cpu-*.dll variants were built' }
           if (-not (Select-String -LiteralPath "src\build\${{ matrix.preset }}\CMakeCache.txt" -Pattern '^AUDIOCPP_STATIC_ESPEAK:BOOL=ON$' -Quiet)) { throw 'static eSpeak-ng was not enabled' }
 
       - name: Install CUDA ${{ matrix.toolkit }}
@@ -605,6 +614,10 @@ jobs:
             python tooling/scripts/unsloth/package_bundle.py --cudart-dir cudart --out-dir dist `
               --tag '${{ inputs.tag }}' --arch arm64 --accel cuda13
             if ($LASTEXITCODE -ne 0) { throw 'ARM64 runtime packaging failed' }
+            # Studio shares cudart + cuBLAS with llama.cpp's ARM64 bundle and fetches only this.
+            python tooling/scripts/unsloth/package_bundle.py --cudart-dir cudart --out-dir dist `
+              --tag '${{ inputs.tag }}' --arch arm64 --accel cuda13 --cufft-only
+            if ($LASTEXITCODE -ne 0) { throw 'ARM64 cuFFT packaging failed' }
           }
 
       - name: Verify every shipped PE signature
@@ -632,6 +645,12 @@ jobs:
             Expand-Archive "dist/audio-${{ inputs.tag }}-cudart-windows-arm64-cuda13.zip" $runtime
             python tooling/scripts/unsloth/check_windows_arch.py --dir $runtime --arch arm64
             if ($LASTEXITCODE -ne 0) { throw 'wrong runtime ZIP architecture' }
+            # The cuFFT-only zip must hold the same cuFFT bytes as the full one.
+            $cufftDir = Join-Path $env:RUNNER_TEMP 'arm64-cufft-check'
+            Expand-Archive "dist/audio-${{ inputs.tag }}-cufft-windows-arm64-cuda13.zip" $cufftDir
+            $only = @(Get-ChildItem $cufftDir -File)
+            if ($only.Count -ne 1 -or $only[0].Name -notlike 'cufft64_*.dll') { throw "cuFFT zip holds $($only.Name -join ', ')" }
+            if ((Get-FileHash $only[0].FullName).Hash -ne (Get-FileHash (Join-Path $runtime $only[0].Name)).Hash) { throw 'cuFFT zip differs from the full runtime' }
             $extra += @('--lib-path', $runtime)
           }
           python tooling/scripts/unsloth/validate_bundle.py --bundle $bundle `
@@ -652,6 +671,15 @@ jobs:
         with:
           name: audio-${{ inputs.tag }}-cudart-windows-arm64-cuda13
           path: dist/audio-${{ inputs.tag }}-cudart-windows-arm64-cuda13.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload ARM64 cuFFT artifact
+        if: matrix.accel == 'cuda13'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: audio-${{ inputs.tag }}-cufft-windows-arm64-cuda13
+          path: dist/audio-${{ inputs.tag }}-cufft-windows-arm64-cuda13.zip
           if-no-files-found: error
           retention-days: 7
 

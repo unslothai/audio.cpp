@@ -83,11 +83,9 @@ class ExportedCudaProbeTest(unittest.TestCase):
             (source / "CMakeLists.txt").write_text(
                 'set(AUDIOCPP_GIT_SHA "unknown")\nset(AUDIOCPP_GIT_DATE "unknown")\n'
                 'if (GIT_FOUND)\nendif()\n', newline="\n")
-            # The stamp also merges the tooling eSpeak block into upstream's patch.
             (source / "cmake").mkdir()
             (source / "cmake/espeak_patch.cmake").write_text("# upstream eSpeak patch\n", newline="\n")
-            # Model the immutable upstream tree, before the tooling overlay. The
-            # tooling copy keeps the repo layout stamp_source.sh resolves against.
+            # tooling/ keeps the repo layout stamp_source.sh resolves ../../tools/cmake/ against.
             tooling = root / "tooling"
             scripts = tooling / "scripts/unsloth"
             (scripts / "patches").mkdir(parents=True)

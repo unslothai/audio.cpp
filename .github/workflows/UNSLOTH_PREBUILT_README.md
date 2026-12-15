@@ -142,6 +142,7 @@ annotation until issues are enabled.
 ```
 audio-<tag>-bin-<os>-<arch>-<accel>.<ext>      <os> = ubuntu | windows | macos
 audio-<tag>-cudart-windows-<arch>-<accel>.zip     Windows CUDA runtime companion
+audio-<tag>-cufft-windows-<arch>-<accel>.zip      cuFFT alone (ARM64; cudart + cuBLAS come from llama.cpp)
 ```
 
 This is upstream's naming, which the Studio installer's resolver also reads.
@@ -155,7 +156,7 @@ This is upstream's naming, which the Studio installer's resolver also reads.
 | `audio-<tag>-bin-ubuntu-x64-cuda13.tar.gz` | `ubuntu-22.04` + `nvidia/cuda:13.0.2-devel-ubuntu22.04` | lean, see below | yes |
 | `audio-<tag>-bin-ubuntu-arm64-cpu.tar.gz` | `ubuntu-22.04-arm` | gcc-13 | best-effort |
 | `audio-<tag>-bin-windows-x64-cpu.zip` | `windows-2022` | upstream `build_windows.ps1`, `-CpuArch avx2` | yes |
-| `audio-<tag>-bin-windows-x64-cpu-portable.zip` | `windows-2022` | `-CpuArch baseline`, llamafile off | yes |
+| `audio-<tag>-bin-windows-x64-cpu-portable.zip` | `windows-2022` | `-CpuArch all`: every ggml CPU variant, picked at runtime (baseline on tags before v0.9.7) | yes |
 | `audio-<tag>-bin-windows-x64-vulkan.zip` | `windows-2022` | Vulkan SDK 1.4.357.0 | yes |
 | `audio-<tag>-bin-windows-x64-cuda12.zip` | `windows-2022` | CUDA 12.8.1 (Jimver), `ggml-cuda.dll` | yes |
 | `audio-<tag>-bin-windows-x64-cuda13.zip` | `windows-2022` | CUDA 13.0.2 (Jimver), `ggml-cuda.dll` | yes |
@@ -164,6 +165,7 @@ This is upstream's naming, which the Studio installer's resolver also reads.
 | `audio-<tag>-bin-windows-arm64-cpu.zip` | `windows-11-arm` | native LLVM, single baseline ARM CPU backend, static eSpeak | yes |
 | `audio-<tag>-bin-windows-arm64-cuda13.zip` | `windows-11-arm` | CUDA 13.4.1, sm_121a / sm_120a + compute_100 PTX | yes |
 | `audio-<tag>-cudart-windows-arm64-cuda13.zip` | `windows-11-arm` | ARM64 cudart / cuBLAS / cuBLASLt / cuFFT | yes |
+| `audio-<tag>-cufft-windows-arm64-cuda13.zip` | `windows-11-arm` | the same `cufft64_*.dll` alone, hash-checked against the full zip | yes |
 | `audio-<tag>-bin-macos-arm64-metal.tar.gz` | `macos-15` | Metal on, deployment target 13.3 | yes |
 | `audio-<tag>-bin-macos-x64-metal.tar.gz` | `macos-15-intel` | Metal off (name kept; Studio runs it on CPU) | yes |
 
@@ -253,7 +255,7 @@ compatible driver; hosted-runner smoke tests do not test GPU execution.
 
 Every executable/DLL in each finished ARM64 bundle and CUDA runtime ZIP is
 checked for ARM64 PE machine type. Existing signing, signature verification,
-layout/import checks, manifests and checksums apply. All three ARM64 assets are
+layout/import checks, manifests and checksums apply. All four ARM64 assets are
 required by the atomic publication gate. To add them to an already released
 upstream version, manually dispatch with a **new** `packaging_suffix` (for
 example `unsloth.2`): the automatic resolver skips already published upstream
@@ -299,7 +301,8 @@ Bundle entries are generated from each bundle's **embedded**
 what was compiled. `server_version` is null where the build runner could not
 execute the binary at packaging time. `audio-cpp-prebuilt-sha256.json` is a flat
 `name -> {kind, repo, sha256, source_commit, upstream_tag}` index over every
-bundle, both cudart zips, both source archives and the manifest.
+bundle, every cudart / cufft zip, both source archives and the manifest. A
+cuFFT-only zip is listed with kind `cuda-runtime-cufft`.
 `studio_protocol` pins the server contract Studio speaks (argv, config keys,
 readiness probes, `/v1/audio/speech`, `/v1/audio/transcriptions`,
 `/v1/tasks/run`); bump its `version` in `package_bundle.py` on a breaking
