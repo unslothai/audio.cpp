@@ -44,8 +44,6 @@ printf '%s\n' "$COMMIT" > "$SRC/UNSLOTH_SOURCE_COMMIT"
 # Carry only our Windows compatibility block into that ONE source export,
 # preserving the rest of upstream's eSpeak patch for every platform. The GPL
 # source note includes the actual patch next to the finished server.
-# Upstream keeps it in cmake/ since v0.9.7 and in tools/cmake/ before. A tree
-# with neither fails here rather than building Windows without the block.
 ESPEAK_PATCH=""
 for d in cmake tools/cmake; do
   if [ -f "$SRC/$d/espeak_patch.cmake" ]; then ESPEAK_PATCH="$SRC/$d/espeak_patch.cmake"; break; fi

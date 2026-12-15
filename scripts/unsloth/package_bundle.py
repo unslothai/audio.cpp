@@ -218,8 +218,7 @@ def curate(os_name: str, bin_dir: Path, stage: Path) -> list[str]:
     return sorted(p.name for p in stage.iterdir())
 
 
-# Upstream moved the eSpeak-ng recipe from tools/cmake/ to cmake/ in v0.9.7.
-# Newest layout first; older tags are still buildable by hand.
+# Newest layout first (cmake/ since upstream v0.9.7, tools/cmake/ before): the first one found wins.
 ESPEAK_RECIPES = ("cmake/espeak_static.cmake", "tools/cmake/espeak_static.cmake")
 
 
@@ -248,8 +247,7 @@ def espeak_source_asset(tag: str) -> str:
 def emit_espeak_source(dist: Path, tag: str) -> int:
     archive = dist / f"audio.cpp-source-{tag}.tar.gz"
     with tarfile.open(archive) as t:
-        # Members sit under one top-level directory (audio.cpp-<tag>/); match the
-        # recipe paths below it exactly so a nested copy is never picked.
+        # Exact match below the top-level dir, so a nested copy (external/x/cmake/...) is never picked.
         by_rel = {m.name.split("/", 1)[1]: m for m in t.getmembers() if m.isfile() and "/" in m.name}
         member = next((by_rel[rel] for rel in ESPEAK_RECIPES if rel in by_rel), None)
         if member is None:

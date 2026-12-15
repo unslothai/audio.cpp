@@ -206,9 +206,6 @@ jobs:
           DATE="$(git -C audio-src show -s --format=%cs HEAD)"
           bash tooling/scripts/unsloth/stamp_source.sh audio-src "$COMMIT" "$DATE"
 
-          # The eSpeak-ng the build fetches (cmake/espeak_static.cmake since
-          # upstream v0.9.7, tools/cmake/ before), pinned to its commit for the
-          # GPL source note in every bundle.
           ESPEAK_RECIPE=""
           for d in cmake tools/cmake; do
             if [ -f "audio-src/$d/espeak_static.cmake" ]; then ESPEAK_RECIPE="audio-src/$d/espeak_static.cmake"; break; fi

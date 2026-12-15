@@ -83,7 +83,6 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self._source_with_recipes({rel: digest})
 
     def _source_with_recipes(self, pins):
-        """Source tarball holding one eSpeak-ng recipe per {path below audio.cpp/: sha256}."""
         self.dist.mkdir(exist_ok=True)
         (self.tmp / "LICENSE").write_text("Apache-2.0")
         with tarfile.open(self.dist / f"audio.cpp-source-{TAG}.tar.gz", "w:gz") as t:
@@ -326,7 +325,6 @@ class PrebuiltScriptsTest(unittest.TestCase):
                 self.assertNotIn("# obsolete", stamped_patch)
                 self.assertIn("#include <io.h>", stamped_patch)
                 self.assertEqual(stamped_patch.count("# BEGIN UNSLOTH_WINDOWS_COMPAT"), 1)
-        # No eSpeak patch at all: fail loudly instead of building without the Windows block.
         _, _, r = self._stamp_tree("stamp-none", None)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("could not find espeak_patch.cmake", r.stderr)
