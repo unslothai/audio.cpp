@@ -263,7 +263,9 @@ jobs:
           # the recipe Etherll/audio.cpp shipped. Never the "native" CPU profile:
           # a runner with AVX-512 would ship a binary that faults on older CPUs.
           - { accel: cpu,          kind: script, preset: windows-cpu-release,    cpu_arch: avx2,     llamafile: 'ON',  expect: 'cpu' }
-          - { accel: cpu-portable, kind: script, preset: windows-cpu-release,    cpu_arch: baseline, llamafile: 'OFF', expect: 'cpu' }
+          # Every ggml CPU variant, picked by CPUID at runtime (as the Linux portable and CUDA
+          # bundles): the baseline-only build ran Kokoro ~12x slower than the AVX2 one.
+          - { accel: cpu-portable, kind: script, preset: windows-cpu-release,    cpu_arch: all,      llamafile: 'ON',  expect: 'cpu' }
           - { accel: vulkan,       kind: script, preset: windows-vulkan-release, cpu_arch: avx2,     llamafile: 'ON',  expect: 'cpu,vulkan' }
           # CUDA: direct CMake (the script asserts OpenMP, which the CUDA
           # toolchain cannot configure), GGML_BACKEND_DL so the CUDA kernels
@@ -317,12 +319,19 @@ jobs:
           } else {
             throw "build_windows.ps1 mentions AUDIOCPP_STATIC_ESPEAK without a -StaticEspeak switch; review it"
           }
+          $cpuArch = '${{ matrix.cpu_arch }}'
+          if ($cpuArch -eq 'all' -and $text -notmatch '"all"') {
+            # Tags before v0.9.7 have no runtime-dispatched variants in the script.
+            Write-Host '::warning::build_windows.ps1 has no -CpuArch all at this tag; building the baseline CPU'
+            $cpuArch = 'baseline'
+          }
           $ErrorActionPreference = 'Continue'
           & $script -Preset '${{ matrix.preset }}' -Target audiocpp_server -DeploymentBuild `
-            -CpuArch '${{ matrix.cpu_arch }}' -Llamafile '${{ matrix.llamafile }}' `
+            -CpuArch $cpuArch -Llamafile '${{ matrix.llamafile }}' `
             -Version '${{ inputs.tag }}' @extra
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "BIN_DIR=$env:GITHUB_WORKSPACE\src\build\${{ matrix.preset }}\bin" | Add-Content $env:GITHUB_ENV
+          if ($cpuArch -eq 'all' -and -not (Get-ChildItem "src\build\${{ matrix.preset }}\bin" -Filter 'ggml-cpu-*.dll')) { throw 'no ggml-cpu-*.dll variants were built' }
           if (-not (Select-String -LiteralPath "src\build\${{ matrix.preset }}\CMakeCache.txt" -Pattern '^AUDIOCPP_STATIC_ESPEAK:BOOL=ON$' -Quiet)) { throw 'static eSpeak-ng was not enabled' }
 
       - name: Install CUDA ${{ matrix.toolkit }}
