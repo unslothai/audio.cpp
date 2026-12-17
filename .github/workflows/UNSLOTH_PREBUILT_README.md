@@ -142,7 +142,6 @@ annotation until issues are enabled.
 ```
 audio-<tag>-bin-<os>-<arch>-<accel>.<ext>      <os> = ubuntu | windows | macos
 audio-<tag>-cudart-windows-<arch>-<accel>.zip     Windows CUDA runtime companion
-audio-<tag>-cufft-windows-<arch>-<accel>.zip      cuFFT alone (ARM64; cudart + cuBLAS come from llama.cpp)
 ```
 
 This is upstream's naming, which the Studio installer's resolver also reads.
@@ -160,12 +159,11 @@ This is upstream's naming, which the Studio installer's resolver also reads.
 | `audio-<tag>-bin-windows-x64-vulkan.zip` | `windows-2022` | Vulkan SDK 1.4.357.0 | yes |
 | `audio-<tag>-bin-windows-x64-cuda12.zip` | `windows-2022` | CUDA 12.8.1 (Jimver), `ggml-cuda.dll` | yes |
 | `audio-<tag>-bin-windows-x64-cuda13.zip` | `windows-2022` | CUDA 13.0.2 (Jimver), `ggml-cuda.dll` | yes |
-| `audio-<tag>-cudart-windows-x64-cuda12.zip` | `windows-2022` | cudart64 / cublas64 / cublasLt64 / cufft64 of 12.8.1 | yes |
+| `audio-<tag>-cudart-windows-x64-cuda12.zip` | `windows-2022` | cudart64 / cublas64 / cublasLt64 of 12.8.1 | yes |
 | `audio-<tag>-cudart-windows-x64-cuda13.zip` | `windows-2022` | the same DLLs of 13.0.2 | yes |
 | `audio-<tag>-bin-windows-arm64-cpu.zip` | `windows-11-arm` | native LLVM, single baseline ARM CPU backend, static eSpeak | yes |
 | `audio-<tag>-bin-windows-arm64-cuda13.zip` | `windows-11-arm` | CUDA 13.4.1, sm_121a / sm_120a + compute_100 PTX | yes |
-| `audio-<tag>-cudart-windows-arm64-cuda13.zip` | `windows-11-arm` | ARM64 cudart / cuBLAS / cuBLASLt / cuFFT | yes |
-| `audio-<tag>-cufft-windows-arm64-cuda13.zip` | `windows-11-arm` | the same `cufft64_*.dll` alone, hash-checked against the full zip | yes |
+| `audio-<tag>-cudart-windows-arm64-cuda13.zip` | `windows-11-arm` | ARM64 cudart / cuBLAS / cuBLASLt | yes |
 | `audio-<tag>-bin-macos-arm64-metal.tar.gz` | `macos-15` | Metal on, deployment target 13.3 | yes |
 | `audio-<tag>-bin-macos-x64-metal.tar.gz` | `macos-15-intel` | Metal off (name kept; Studio runs it on CPU) | yes |
 
@@ -214,14 +212,24 @@ Each release also carries `audio-cpp-prebuilt-manifest.json`,
 ### Lean Linux CUDA bundles
 
 Like unslothai/llama.cpp's Linux CUDA bundles, `ubuntu-x64-cuda12` /
-`ubuntu-x64-cuda13` link cudart, cuBLAS (and through it cuBLASLt) and cuFFT
+`ubuntu-x64-cuda13` link cudart and cuBLAS (and through it cuBLASLt)
 **dynamically and ship none of them**: Studio supplies them from PyTorch's
 `nvidia-*` wheels on the loader path. NCCL is off (`GGML_CUDA_NCCL=OFF`); the
 earlier Etherll bundle NEEDed `libnccl.so.2` and could not start without torch.
 NEEDED of `audiocpp_server`: `libcudart.so.<N>`, `libcublas.so.<N>`,
-`libcufft.so.<11|12>`, `libcuda.so.1` (driver), `libgomp.so.1`, libc. Packaging
+`libcuda.so.1` (driver), `libgomp.so.1`, libc. Packaging
 refuses to ship any `libcudart*`, `libcublas*`, `libcufft*`, `libnccl*`,
 `libnvrtc*` or `libnvJitLink*`, and the build fails if anything NEEDs NCCL.
+
+### No cuFFT
+
+`scripts/unsloth/drop_cufft.py` (run by `stamp_source.sh`) removes upstream's
+CUDA iSTFT, the only cuFFT user, so no CUDA bundle links cuFFT (263 MB on
+CUDA 12) and Studio installs only what llama.cpp already uses. The codecs that
+run that iSTFT on CUDA (NeuTTS / neucodec, MioTTS / MioCodec, Plapre's SineGen2
+vocoder) fail with `cuFFT is not supported in this audio.cpp build ...`; they
+still run on CPU, Vulkan and Metal. `audio-cpp-prebuilt-info.json` and the
+manifest carry `"cufft": false` on CUDA bundles.
 
 CUDA architectures (both lines; CUDA 13 dropped sm_50-72):
 `75-real;80-real;86-real;89-real;90-real;100-real;120-real;100-virtual`.
@@ -255,7 +263,7 @@ compatible driver; hosted-runner smoke tests do not test GPU execution.
 
 Every executable/DLL in each finished ARM64 bundle and CUDA runtime ZIP is
 checked for ARM64 PE machine type. Existing signing, signature verification,
-layout/import checks, manifests and checksums apply. All four ARM64 assets are
+layout/import checks, manifests and checksums apply. All three ARM64 assets are
 required by the atomic publication gate. To add them to an already released
 upstream version, manually dispatch with a **new** `packaging_suffix` (for
 example `unsloth.2`): the automatic resolver skips already published upstream
@@ -301,8 +309,7 @@ Bundle entries are generated from each bundle's **embedded**
 what was compiled. `server_version` is null where the build runner could not
 execute the binary at packaging time. `audio-cpp-prebuilt-sha256.json` is a flat
 `name -> {kind, repo, sha256, source_commit, upstream_tag}` index over every
-bundle, every cudart / cufft zip, both source archives and the manifest. A
-cuFFT-only zip is listed with kind `cuda-runtime-cufft`.
+bundle, every cudart zip, both source archives and the manifest.
 `studio_protocol` pins the server contract Studio speaks (argv, config keys,
 readiness probes, `/v1/audio/speech`, `/v1/audio/transcriptions`,
 `/v1/tasks/run`); bump its `version` in `package_bundle.py` on a breaking
@@ -318,7 +325,7 @@ runner that built it:
    runtime or NCCL library inside.
 2. **Closure**: Linux: every NEEDED of every ELF resolves (`ldd`) except
    `libcuda.so.1` and, for the lean CUDA bundles, that line's cudart / cuBLAS /
-   cuBLASLt / cuFFT; nothing NEEDs `libnccl`; newest `GLIBC_` symbol <= 2.35;
+   cuBLASLt; nothing NEEDs `libnccl` or `libcufft`; newest `GLIBC_` symbol <= 2.35;
    no dynamic libstdc++. macOS: every non-system dylib reference resolves
    inside the bundle. Windows: every imported DLL is in the bundle, in
    System32, or host-provided (`nvcuda`, the CUDA runtime DLLs, `vulkan-1`).

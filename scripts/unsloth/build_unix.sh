@@ -77,7 +77,7 @@ case "$FLAVOUR" in
     ;;
   cuda)
     : "${CUDA_ARCHS:?CUDA_ARCHS must be set for the cuda flavour}"
-    # Lean: cudart / cuBLAS / cuFFT are linked dynamically and NOT shipped
+    # Lean: cudart / cuBLAS are linked dynamically and NOT shipped; stamp_source.sh drops cuFFT
     # (Studio loads them from torch's nvidia-* wheels, like llama.cpp's CUDA
     # bundles). NCCL off: it only serves multi-GPU tensor parallelism, and
     # linking it made the server fail to start on hosts without libnccl.so.2.

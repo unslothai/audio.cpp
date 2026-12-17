@@ -147,8 +147,8 @@ jobs:
           retention-days: 7
 
   linux-cuda:
-    # Lean like unslothai/llama.cpp's Linux CUDA bundles: cudart, cuBLAS and
-    # cuFFT are linked dynamically and NOT shipped (Studio loads them from
+    # Lean like unslothai/llama.cpp's Linux CUDA bundles: cudart and cuBLAS
+    # are linked dynamically and NOT shipped, cuFFT not at all (Studio loads them from
     # torch's nvidia-* wheels), NCCL is off. Built in NVIDIA's ubuntu22.04 devel
     # image so the glibc floor stays 2.35.
     name: ubuntu/x64-${{ matrix.accel }}
@@ -227,7 +227,7 @@ jobs:
 
       # No GPU here: libcuda.so.1 is the toolkit's stub, so CUDA init fails
       # cleanly and the smoke runs the same binary on the CPU backend. The lean
-      # contract (no cudart/cuBLAS/cuFFT/NCCL inside, none but the line's
+      # contract (no cudart/cuBLAS/NCCL inside, no cuFFT anywhere, none but the line's
       # runtime + libcuda unresolved, no NCCL NEEDED) is checked either way.
       - name: Validate (lean closure, glibc floor, CPU smoke of the CUDA build)
         run: |
@@ -374,7 +374,7 @@ jobs:
         run: |
           $dst = "cudart"
           New-Item -ItemType Directory -Force -Path $dst | Out-Null
-          $dlls = "cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll", "cufft64_*.dll"
+          $dlls = "cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll"
           robocopy "$env:CUDA_PATH\bin" $dst $dlls | Out-Null
           robocopy "$env:CUDA_PATH\bin\x64" $dst $dlls | Out-Null
           if (-not (Get-ChildItem -Path $dst -Filter 'cudart64_*.dll')) { Write-Error "no cudart64_*.dll under $env:CUDA_PATH"; exit 1 }
@@ -562,7 +562,7 @@ jobs:
         if: matrix.accel == 'cuda13'
         run: |
           New-Item -ItemType Directory -Path cudart | Out-Null
-          foreach ($pattern in 'cudart64_*.dll', 'cublas64_*.dll', 'cublasLt64_*.dll', 'cufft64_*.dll') {
+          foreach ($pattern in 'cudart64_*.dll', 'cublas64_*.dll', 'cublasLt64_*.dll') {
             $dlls = @(Get-ChildItem -Path "$env:CUDA_PATH/bin/arm64/$pattern")
             if ($dlls.Count -eq 0) { throw "missing ARM64 $pattern" }
             $dlls | Copy-Item -Destination cudart
@@ -614,10 +614,6 @@ jobs:
             python tooling/scripts/unsloth/package_bundle.py --cudart-dir cudart --out-dir dist `
               --tag '${{ inputs.tag }}' --arch arm64 --accel cuda13
             if ($LASTEXITCODE -ne 0) { throw 'ARM64 runtime packaging failed' }
-            # Studio shares cudart + cuBLAS with llama.cpp's ARM64 bundle and fetches only this.
-            python tooling/scripts/unsloth/package_bundle.py --cudart-dir cudart --out-dir dist `
-              --tag '${{ inputs.tag }}' --arch arm64 --accel cuda13 --cufft-only
-            if ($LASTEXITCODE -ne 0) { throw 'ARM64 cuFFT packaging failed' }
           }
 
       - name: Verify every shipped PE signature
@@ -645,12 +641,6 @@ jobs:
             Expand-Archive "dist/audio-${{ inputs.tag }}-cudart-windows-arm64-cuda13.zip" $runtime
             python tooling/scripts/unsloth/check_windows_arch.py --dir $runtime --arch arm64
             if ($LASTEXITCODE -ne 0) { throw 'wrong runtime ZIP architecture' }
-            # The cuFFT-only zip must hold the same cuFFT bytes as the full one.
-            $cufftDir = Join-Path $env:RUNNER_TEMP 'arm64-cufft-check'
-            Expand-Archive "dist/audio-${{ inputs.tag }}-cufft-windows-arm64-cuda13.zip" $cufftDir
-            $only = @(Get-ChildItem $cufftDir -File)
-            if ($only.Count -ne 1 -or $only[0].Name -notlike 'cufft64_*.dll') { throw "cuFFT zip holds $($only.Name -join ', ')" }
-            if ((Get-FileHash $only[0].FullName).Hash -ne (Get-FileHash (Join-Path $runtime $only[0].Name)).Hash) { throw 'cuFFT zip differs from the full runtime' }
             $extra += @('--lib-path', $runtime)
           }
           python tooling/scripts/unsloth/validate_bundle.py --bundle $bundle `
@@ -671,15 +661,6 @@ jobs:
         with:
           name: audio-${{ inputs.tag }}-cudart-windows-arm64-cuda13
           path: dist/audio-${{ inputs.tag }}-cudart-windows-arm64-cuda13.zip
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Upload ARM64 cuFFT artifact
-        if: matrix.accel == 'cuda13'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: audio-${{ inputs.tag }}-cufft-windows-arm64-cuda13
-          path: dist/audio-${{ inputs.tag }}-cufft-windows-arm64-cuda13.zip
           if-no-files-found: error
           retention-days: 7
 

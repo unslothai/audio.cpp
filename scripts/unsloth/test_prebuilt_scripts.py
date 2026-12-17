@@ -32,6 +32,22 @@ TAG = "v0.8.2-audio8-perf-hotfix-unsloth.1"
 UT = "v0.8.2-audio8-perf-hotfix"
 
 
+def write_cufft_fixture(src: Path) -> Path:
+    """Minimal upstream lines drop_cufft.py rewrites (two CUDA targets, one cuFFT link)."""
+    block = ("if(ENGINE_ENABLE_CUDA)\n    target_sources({t} PRIVATE\n"
+             "        src/framework/audio/istft_cuda_runtime.cu\n        src/rmvpe.cu\n    )\n"
+             "    target_compile_definitions({t} PRIVATE ENGINE_HAS_CUDA ENGINE_HAS_CUDA_ISTFT=1)\n"
+             "    target_link_libraries({t} PRIVATE {libs})\nendif()\n")
+    cmake = src / "CMakeLists.txt"
+    prior = cmake.read_text() if cmake.exists() else ""
+    cmake.write_text(prior + block.format(t="engine_runtime", libs="CUDA::cudart CUDA::cufft")
+                     + block.format(t="engine_tests", libs="CUDA::cudart"))
+    graph = src / "src/framework/audio/istft_graph.cpp"
+    graph.parent.mkdir(parents=True, exist_ok=True)
+    graph.write_text(2 * '#else\n    throw std::runtime_error("CUDA ISTFT runtime was not built");\n')
+    return graph
+
+
 def _quiet(fn, *a):
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
@@ -196,14 +212,10 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self.assertEqual(self.package(), 0)
         rt = self.tmp / "cudart"
         rt.mkdir()
-        for n in ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll", "cufft64_12.dll"):
+        for n in ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll"):
             (rt / n).write_bytes(b"MZ")
         self.assertEqual(_quiet(pb.main, ["--cudart-dir", str(rt), "--out-dir", str(self.dist), "--tag", TAG,
                                           "--arch", "x64", "--accel", "cuda13"])[0], 0)
-        self.assertEqual(_quiet(pb.main, ["--cudart-dir", str(rt), "--out-dir", str(self.dist), "--tag", TAG,
-                                          "--arch", "x64", "--accel", "cuda13", "--cufft-only"])[0], 0)
-        with zipfile.ZipFile(self.dist / f"audio-{TAG}-cufft-windows-x64-cuda13.zip") as z:
-            self.assertEqual(z.namelist(), ["cufft64_12.dll"])
         (self.dist / f"audio.cpp-source-{TAG}.tar.gz").write_bytes(b"src")
         (self.dist / pb.espeak_source_asset(TAG)).write_bytes(b"espeak")
         self.assertEqual(_quiet(pb.main, ["--emit-manifest", "--emit-sha256", "--dist", str(self.dist),
@@ -211,24 +223,36 @@ class PrebuiltScriptsTest(unittest.TestCase):
         man = json.loads((self.dist / pb.MANIFEST_NAME).read_text())
         sha = json.loads((self.dist / pb.SHA256_NAME).read_text())
         kinds = sorted(a["kind"] for a in man["artifacts"])
-        self.assertEqual(kinds, ["bundle", "cuda-runtime", "cuda-runtime-cufft"])
-        self.assertEqual(sha["artifacts"][f"audio-{TAG}-cufft-windows-x64-cuda13.zip"]["kind"],
-                         "windows-x64-cuda13-cuda-runtime-cufft")
+        self.assertEqual(kinds, ["bundle", "cuda-runtime"])
+        self.assertEqual(sha["artifacts"][f"audio-{TAG}-cudart-windows-x64-cuda13.zip"]["kind"],
+                         "windows-x64-cuda13-cuda-runtime")
         self.assertIn(pb.MANIFEST_NAME, sha["artifacts"])
         self.assertIn(f"audio.cpp-source-{TAG}.tar.gz", sha["artifacts"])
         self.assertEqual(sha["artifacts"][pb.espeak_source_asset(TAG)]["kind"], "source")
-        # --cufft-only needs exactly one cuFFT DLL, and a runtime dir.
-        (rt / "cufft64_12.dll").unlink()
+        # A stray DLL in the runtime dir is refused; cuFFT is not linked any more.
+        for stray in ("nvrtc64_130_0.dll", "cufft64_12.dll"):
+            (rt / stray).write_bytes(b"MZ")
+            with self.assertRaises(SystemExit):
+                _quiet(pb.main, ["--cudart-dir", str(rt), "--out-dir", str(self.dist), "--tag", TAG,
+                                 "--arch", "x64", "--accel", "cuda13"])
+            (rt / stray).unlink()
+
+    def test_drop_cufft(self):
+        import drop_cufft
+        src = self.tmp / "cufft-src"
+        src.mkdir()
+        graph = write_cufft_fixture(src)
+        for _ in range(2):  # restamping is a no-op
+            self.assertEqual(_quiet(drop_cufft.main, [str(src)])[0], 0)
+        out = (src / "CMakeLists.txt").read_text()
+        self.assertNotIn("cufft", out.lower())
+        self.assertNotIn("ENGINE_HAS_CUDA_ISTFT", out)
+        self.assertIn("src/rmvpe.cu", out)
+        self.assertEqual(graph.read_text().count("cuFFT is not supported"), 2)
+        # Upstream moved: refuse instead of silently building with cuFFT.
+        graph.write_text(drop_cufft.OLD_ERROR)
         with self.assertRaises(SystemExit):
-            _quiet(pb.main, ["--cudart-dir", str(rt), "--out-dir", str(self.dist), "--tag", TAG,
-                             "--arch", "x64", "--accel", "cuda13", "--cufft-only"])
-        with self.assertRaises(SystemExit):
-            _quiet(pb.main, ["--out-dir", str(self.dist), "--tag", TAG, "--cufft-only"])
-        # A stray DLL in the runtime dir is refused.
-        (rt / "nvrtc64_130_0.dll").write_bytes(b"MZ")
-        with self.assertRaises(SystemExit):
-            _quiet(pb.main, ["--cudart-dir", str(rt), "--out-dir", str(self.dist), "--tag", TAG,
-                             "--arch", "x64", "--accel", "cuda13"])
+            _quiet(drop_cufft.main, [str(src)])
 
     def test_aggregate_refuses_foreign_tag(self):
         self.assertEqual(self.package(), 0)
@@ -236,7 +260,7 @@ class PrebuiltScriptsTest(unittest.TestCase):
             _quiet(pb.main, ["--emit-manifest", "--dist", str(self.dist), "--tag", "v9-unsloth.1",
                              "--upstream-tag", UT, "--commit", COMMIT])
         # A leftover runtime zip from another tag is refused too.
-        (self.dist / "audio-v9-unsloth.1-cufft-windows-arm64-cuda13.zip").write_bytes(b"PK")
+        (self.dist / "audio-v9-unsloth.1-cudart-windows-arm64-cuda13.zip").write_bytes(b"PK")
         with self.assertRaises(SystemExit):
             _quiet(pb.main, ["--emit-manifest", "--dist", str(self.dist), "--tag", TAG,
                              "--upstream-tag", UT, "--commit", COMMIT])
@@ -321,6 +345,7 @@ class PrebuiltScriptsTest(unittest.TestCase):
         cm.mkdir()
         (cm / "CMakeLists.txt").write_text(
             'set(AUDIOCPP_GIT_SHA "unknown")\nset(AUDIOCPP_GIT_DATE "unknown")\nif (GIT_FOUND)\nendif()\n')
+        write_cufft_fixture(cm)
         patch = cm / patch_dir / "espeak_patch.cmake" if patch_dir else None
         if patch:
             patch.parent.mkdir(parents=True)

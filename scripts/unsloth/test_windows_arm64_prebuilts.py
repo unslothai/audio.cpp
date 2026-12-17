@@ -180,7 +180,7 @@ class WindowsArm64PrebuiltTest(unittest.TestCase):
         bundle = self.package("cuda13")
         runtime = self.root / "runtime"
         runtime.mkdir()
-        names = ["cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll", "cufft64_12.dll"]
+        names = ["cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll"]
         for name in names:
             (runtime / name).write_bytes(pe(0xAA64))
         self.quiet(["--cudart-dir", str(runtime), "--out-dir", str(self.dist),
