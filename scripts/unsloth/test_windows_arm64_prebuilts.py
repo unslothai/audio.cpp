@@ -193,11 +193,15 @@ class WindowsArm64PrebuiltTest(unittest.TestCase):
             self.assertEqual(info["cuda_toolkit"], "13.4.1")
             self.assertEqual(info["runtime_line"], "cuda13")
             self.assertIn("121-real", info["cuda_architectures"])
+            self.assertIs(info["cufft"], False)  # Studio skips installing cuFFT on this
             self.assertFalse(set(names) & set(z.namelist()), "runtime stays in its companion ZIP")
         manifest = json.loads((self.dist / pb.MANIFEST_NAME).read_text())
         self.assertEqual(len(manifest["artifacts"]), 3)
         self.assertTrue(all(a["arch"] == "arm64" for a in manifest["artifacts"]))
         runtimes = [a for a in manifest["artifacts"] if a["kind"] == "cuda-runtime"]
+        bundles = {a["asset"].rsplit("-", 1)[-1]: a for a in manifest["artifacts"] if a["kind"] == "bundle"}
+        self.assertIs(bundles["cuda13.zip"]["cufft"], False)
+        self.assertIsNone(bundles["cpu.zip"]["cufft"])
         self.assertEqual(runtimes[0]["asset"], f"audio-{TAG}-cudart-windows-arm64-cuda13.zip")
         index = json.loads((self.dist / pb.SHA256_NAME).read_text())["artifacts"]
         self.assertEqual(index[runtimes[0]["asset"]]["sha256"], runtimes[0]["sha256"])
