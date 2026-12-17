@@ -113,8 +113,8 @@ BIN="$BUILD/bin"
 if [ "$FLAVOUR" = cuda ] && [ "$OS" = Linux ]; then
   # Proof the lean contract held at link time, before packaging even starts.
   if find "$BIN" -maxdepth 1 -type f \( -name 'audiocpp_server' -o -name '*.so*' \) -print0 \
-      | xargs -0 readelf -d 2>/dev/null | grep -E 'NEEDED.*libnccl'; then
-    echo "NCCL is linked; the lean CUDA bundle must not need libnccl" >&2; exit 1
+      | xargs -0 readelf -d 2>/dev/null | grep -E 'NEEDED.*lib(nccl|cufft)'; then
+    echo "NCCL or cuFFT is linked; the lean CUDA bundle must need neither" >&2; exit 1
   fi
 fi
 echo "built $BIN/audiocpp_server ($FLAVOUR)"

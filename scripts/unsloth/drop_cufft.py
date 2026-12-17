@@ -28,12 +28,16 @@ CMAKE_EDITS = (
 )
 
 
-def _edit(path: Path, old: str, new: str, count: int) -> str:
-    text = path.read_text(encoding="utf-8")
+def _edit(name: str, text: str, old: str, new: str, count: int) -> str:
     found = text.count(old)
     if found != count:
-        sys.exit(f"drop_cufft: {path.name} has {found} of {old.strip()!r}, expected {count}; review it")
+        sys.exit(f"drop_cufft: {name} has {found} of {old.strip()!r}, expected {count}; review it")
     return text.replace(old, new)
+
+
+def _check_clean(cmake_text: str) -> None:
+    if "cufft" in cmake_text.lower() or "istft_cuda_runtime" in cmake_text or "ENGINE_HAS_CUDA_ISTFT" in cmake_text:
+        sys.exit("drop_cufft: CMakeLists.txt still mentions cuFFT; review it")
 
 
 def main(argv: list[str]) -> int:
@@ -42,15 +46,22 @@ def main(argv: list[str]) -> int:
     src = Path(argv[0])
     cmake = src / "CMakeLists.txt"
     istft = src / "src" / "framework" / "audio" / "istft_graph.cpp"
-    if istft.is_file() and istft.read_text(encoding="utf-8").count(NEW_ERROR) == 2:
-        print(f"drop_cufft: {src} already builds without cuFFT")  # restamped export
+    for path in (cmake, istft):
+        if not path.is_file():
+            sys.exit(f"drop_cufft: {path} is missing; review it")
+    cmake_text = cmake.read_text(encoding="utf-8")
+    istft_text = istft.read_text(encoding="utf-8")
+    if istft_text.count(NEW_ERROR) == 2 and OLD_ERROR not in istft_text:
+        _check_clean(cmake_text)  # a restamped export, never a half-edited tree
+        print(f"drop_cufft: {src} already builds without cuFFT")
         return 0
+    # Every edit and check in memory first, so a refusal leaves both files untouched.
     for old, new, count in CMAKE_EDITS:
-        cmake.write_text(_edit(cmake, old, new, count), encoding="utf-8")
-    istft.write_text(_edit(istft, OLD_ERROR, NEW_ERROR, 2), encoding="utf-8")
-    text = cmake.read_text(encoding="utf-8")
-    if "cufft" in text.lower() or "istft_cuda_runtime" in text:
-        sys.exit("drop_cufft: CMakeLists.txt still mentions cuFFT")
+        cmake_text = _edit(cmake.name, cmake_text, old, new, count)
+    _check_clean(cmake_text)
+    istft_text = _edit(istft.name, istft_text, OLD_ERROR, NEW_ERROR, 2)
+    cmake.write_text(cmake_text, encoding="utf-8")
+    istft.write_text(istft_text, encoding="utf-8")
     print(f"drop_cufft: {src} builds without cuFFT")
     return 0
 

@@ -228,7 +228,7 @@ CUDA iSTFT, the only cuFFT user, so no CUDA bundle links cuFFT (263 MB on
 CUDA 12) and Studio installs only what llama.cpp already uses. The codecs that
 run that iSTFT on CUDA (NeuTTS / neucodec, MioTTS / MioCodec, Plapre's SineGen2
 vocoder) fail with `cuFFT is not supported in this audio.cpp build ...`; they
-still run on CPU, Vulkan and Metal. `audio-cpp-prebuilt-info.json` and the
+still run on CPU, Vulkan and Metal. `UNSLOTH_AUDIO_CPP_PREBUILT_INFO.json` and the
 manifest carry `"cufft": false` on CUDA bundles.
 
 CUDA architectures (both lines; CUDA 13 dropped sm_50-72):
@@ -251,8 +251,8 @@ LLVM is required: ggml rejects MSVC ARM CPU kernels. Use the baseline single CPU
 backend with `ENGINE_ENABLE_CPU_ALL_VARIANTS=OFF`; ggml's Windows ARM all-variants
 branch is unsupported. These bundles require Windows 11.
 
-The CUDA leg compiles the entire server, including audio.cpp's CUDA ISTFT and
-sampling sources, rather than overlaying just a `ggml-cuda.dll`. NVIDIA's native
+The CUDA leg compiles the entire server, including audio.cpp's CUDA sampling
+sources, rather than overlaying just a `ggml-cuda.dll`. NVIDIA's native
 ARM64 nvcc and libnvvm compile against ARM64 target libraries; the shipped runtime
 DLLs are also ARM64. CUDA 13.4.1 components and SHA256 values are pinned in
 `scripts/unsloth/cuda_windows_arm64_redist.json`. CUDA 12 is not offered for

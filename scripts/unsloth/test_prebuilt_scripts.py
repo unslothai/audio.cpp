@@ -249,10 +249,25 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self.assertNotIn("ENGINE_HAS_CUDA_ISTFT", out)
         self.assertIn("src/rmvpe.cu", out)
         self.assertEqual(graph.read_text().count("cuFFT is not supported"), 2)
-        # Upstream moved: refuse instead of silently building with cuFFT.
-        graph.write_text(drop_cufft.OLD_ERROR)
+        # Upstream moved: refuse, and leave both files as they were.
+        for name, extra in (("graph", None), ("cmake", "target_link_libraries(x CUDA::cufft)\n")):
+            fresh = self.tmp / f"cufft-drift-{name}"
+            fresh.mkdir()
+            graph = write_cufft_fixture(fresh)
+            if extra:
+                (fresh / "CMakeLists.txt").write_text((fresh / "CMakeLists.txt").read_text() + extra)
+            else:
+                graph.write_text(drop_cufft.OLD_ERROR)
+            before = [(fresh / "CMakeLists.txt").read_text(), graph.read_text()]
+            with self.assertRaises(SystemExit) as cm:
+                _quiet(drop_cufft.main, [str(fresh)])
+            self.assertIn("review it", str(cm.exception))
+            self.assertEqual([(fresh / "CMakeLists.txt").read_text(), graph.read_text()], before)
+        # A half-stamped tree (CMake still linking cuFFT) is never passed as already stamped.
+        (src / "CMakeLists.txt").write_text("target_link_libraries(x CUDA::cufft)\n")
         with self.assertRaises(SystemExit):
             _quiet(drop_cufft.main, [str(src)])
+        self.assertFalse(vb.WIN_HOST_IMPORTS.match("cufft64_12.dll"))
 
     def test_aggregate_refuses_foreign_tag(self):
         self.assertEqual(self.package(), 0)
