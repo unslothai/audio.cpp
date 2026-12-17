@@ -66,4 +66,6 @@ if [ -f "$ATTENTION_PROBE" ] && grep -q 'AUDIOCPP_CUDA_DRIVER_PROBE' "$ATTENTION
   git -C "$SRC" apply --check "$RUNTIME_PATCH"
   git -C "$SRC" apply "$RUNTIME_PATCH"
 fi
+# No cuFFT: only the NeuTTS / MioTTS / Plapre codecs used it, and every CUDA user paid for it.
+python3 "$(dirname "${BASH_SOURCE[0]}")/drop_cufft.py" "$SRC"
 echo "stamped $SRC: git ${SHORT} ${DATE}"

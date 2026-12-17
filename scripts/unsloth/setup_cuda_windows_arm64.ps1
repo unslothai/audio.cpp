@@ -3,8 +3,8 @@
 param([Parameter(Mandatory)][string]$Destination, [Parameter(Mandatory)][string]$Stage)
 $ErrorActionPreference = 'Stop'
 # CUDA 13.4 provides native ARM64 host tools as well as ARM64 target libraries.
-# Pin every component and digest from NVIDIA's redistrib_13.4.1.json, as well as
-# the ARM64 cuFFT needed by audio.cpp's own CUDA ISTFT implementation.
+# Pin every component and digest from NVIDIA's redistrib_13.4.1.json (no cuFFT:
+# drop_cufft.py removes audio.cpp's only use of it).
 $manifest = Get-Content -Raw (Join-Path $PSScriptRoot 'cuda_windows_arm64_redist.json') | ConvertFrom-Json
 New-Item -ItemType Directory -Force -Path $Destination, $Stage | Out-Null
 foreach ($component in $manifest.components) {
@@ -21,10 +21,10 @@ foreach ($component in $manifest.components) {
     robocopy $tree $Destination /E /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "Toolkit copy failed: $zipName" }
 }
-foreach ($lib in 'cudart.lib', 'cudart_static.lib', 'cuda.lib', 'cublas.lib', 'cublasLt.lib', 'cufft.lib') {
+foreach ($lib in 'cudart.lib', 'cudart_static.lib', 'cuda.lib', 'cublas.lib', 'cublasLt.lib') {
     if (-not (Test-Path -LiteralPath (Join-Path $Destination "lib/arm64/$lib"))) { throw "Missing ARM64 $lib" }
 }
-foreach ($pattern in 'cudart64_*.dll', 'cublas64_*.dll', 'cublasLt64_*.dll', 'cufft64_*.dll') {
+foreach ($pattern in 'cudart64_*.dll', 'cublas64_*.dll', 'cublasLt64_*.dll') {
     if (-not (Get-ChildItem -Path "$Destination/bin/arm64/$pattern")) { throw "Missing ARM64 $pattern" }
 }
 python (Join-Path $PSScriptRoot 'check_windows_arch.py') --dir $Destination --arch arm64

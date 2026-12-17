@@ -79,7 +79,8 @@ class WindowsArm64PrebuiltTest(unittest.TestCase):
             self.assertEqual(platform, "windows-arm64")
             self.assertIn("windows-arm64", filename)
             self.assertRegex(component["sha256"], r"^[0-9a-f]{64}$")
-        self.assertTrue({"cuda_nvcc", "libnvvm", "cuda_crt", "cccl", "cuda_cudart", "libcublas", "libcufft"}.issubset(kinds))
+        self.assertTrue({"cuda_nvcc", "libnvvm", "cuda_crt", "cccl", "cuda_cudart", "libcublas"}.issubset(kinds))
+        self.assertNotIn("libcufft", kinds)
 
     def test_vc_runtime_directory_can_contain_an_x64_only_exception_runtime(self):
         redist = self.root / "redist"
@@ -180,7 +181,7 @@ class WindowsArm64PrebuiltTest(unittest.TestCase):
         bundle = self.package("cuda13")
         runtime = self.root / "runtime"
         runtime.mkdir()
-        names = ["cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll", "cufft64_12.dll"]
+        names = ["cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll"]
         for name in names:
             (runtime / name).write_bytes(pe(0xAA64))
         self.quiet(["--cudart-dir", str(runtime), "--out-dir", str(self.dist),
@@ -192,11 +193,15 @@ class WindowsArm64PrebuiltTest(unittest.TestCase):
             self.assertEqual(info["cuda_toolkit"], "13.4.1")
             self.assertEqual(info["runtime_line"], "cuda13")
             self.assertIn("121-real", info["cuda_architectures"])
+            self.assertIs(info["cufft"], False)  # Studio skips installing cuFFT on this
             self.assertFalse(set(names) & set(z.namelist()), "runtime stays in its companion ZIP")
         manifest = json.loads((self.dist / pb.MANIFEST_NAME).read_text())
         self.assertEqual(len(manifest["artifacts"]), 3)
         self.assertTrue(all(a["arch"] == "arm64" for a in manifest["artifacts"]))
         runtimes = [a for a in manifest["artifacts"] if a["kind"] == "cuda-runtime"]
+        bundles = {a["asset"].rsplit("-", 1)[-1]: a for a in manifest["artifacts"] if a["kind"] == "bundle"}
+        self.assertIs(bundles["cuda13.zip"]["cufft"], False)
+        self.assertIsNone(bundles["cpu.zip"]["cufft"])
         self.assertEqual(runtimes[0]["asset"], f"audio-{TAG}-cudart-windows-arm64-cuda13.zip")
         index = json.loads((self.dist / pb.SHA256_NAME).read_text())["artifacts"]
         self.assertEqual(index[runtimes[0]["asset"]]["sha256"], runtimes[0]["sha256"])

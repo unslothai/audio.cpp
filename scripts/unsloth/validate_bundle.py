@@ -11,8 +11,8 @@ Checks, in order (any failure exits 1):
                 library inside the bundle.
   2. closure    Linux: every NEEDED of every ELF (readelf) resolves via ldd,
                 except libcuda.so.1 and, for --lean-cuda N, the line-N cudart /
-                cuBLAS / cuBLASLt / cuFFT the host supplies; nothing NEEDs
-                libnccl; newest GLIBC_ symbol <= --max-glibc; no dynamic
+                cuBLAS / cuBLASLt the host supplies; nothing NEEDs
+                libnccl or libcufft; newest GLIBC_ symbol <= --max-glibc; no dynamic
                 libstdc++. macOS: every non-system dylib reference resolves in
                 the bundle. Windows: every imported DLL is in the bundle, in
                 System32, or on the CUDA allowlist; the MSVC runtime only in the bundle.
@@ -60,7 +60,7 @@ FORBIDDEN_IN_BUNDLE = re.compile(
 # Host-provided on Windows: the NVIDIA driver (nvcuda), the cudart companion zip
 # or torch (CUDA runtime), and any GPU driver (the Vulkan loader).
 WIN_HOST_IMPORTS = re.compile(
-    r"^(nvcuda|cudart64_\d+|cublas64_\d+|cublasLt64_\d+|cufft64_\d+|vulkan-1)\.dll$", re.I)
+    r"^(nvcuda|cudart64_\d+|cublas64_\d+|cublasLt64_\d+|vulkan-1)\.dll$", re.I)
 # Shipped app-local: must resolve in the bundle, since the runner's System32 would hide a gap.
 WIN_APP_LOCAL_IMPORTS = re.compile(r"^(vcruntime|msvcp|vcomp|concrt)140(_\w+)?\.dll$", re.I)
 
@@ -151,7 +151,7 @@ def closure_linux(root: Path, lean_cuda: int | None, max_glibc: str | None, lib_
     if lean_cuda is not None:
         n = lean_cuda
         allowed += [re.compile(rf"^libcudart\.so\.{n}$"), re.compile(rf"^libcublas\.so\.{n}$"),
-                    re.compile(rf"^libcublasLt\.so\.{n}$"), re.compile(r"^libcufft\.so\.\d+$")]
+                    re.compile(rf"^libcublasLt\.so\.{n}$")]
     elves = [p for p in sorted(root.rglob("*")) if p.is_file() and not p.is_symlink() and _is_elf(p)]
     env = dict(os.environ)
     env["LD_LIBRARY_PATH"] = os.pathsep.join([str(root), *lib_path, env.get("LD_LIBRARY_PATH", "")])
@@ -174,6 +174,8 @@ def closure_linux(root: Path, lean_cuda: int | None, max_glibc: str | None, lib_
                 continue
             fail(f"{rel}: {lib} does not resolve")
     print("NEEDED (union): " + ", ".join(sorted(needed_all)))
+    cufft = sorted(n for n in needed_all if n.startswith("libcufft"))
+    (fail if cufft else ok)(f"nothing NEEDs libcufft{': ' + ', '.join(cufft) if cufft else ''}")
     nccl = sorted(n for n in needed_all if n.startswith("libnccl"))
     (fail if nccl else ok)(f"nothing NEEDs libnccl{': ' + ', '.join(nccl) if nccl else ''}")
     if lean_cuda is not None:

@@ -346,7 +346,6 @@ jobs:
             "audio-${TAG}-bin-windows-arm64-cpu.zip" \
             "audio-${TAG}-bin-windows-arm64-cuda13.zip" \
             "audio-${TAG}-cudart-windows-arm64-cuda13.zip" \
-            "audio-${TAG}-cufft-windows-arm64-cuda13.zip" \
             "audio-${TAG}-bin-windows-x64-cpu-portable.zip" \
             "audio-${TAG}-bin-windows-x64-vulkan.zip" \
             "audio-${TAG}-bin-windows-x64-cuda12.zip" \
@@ -393,7 +392,7 @@ jobs:
           [ "$SIGN_WINDOWS" = 'true' ] \
             || { echo "refusing to publish Windows binaries built with sign_windows=false" >&2; exit 1; }
           REPO="$GITHUB_REPOSITORY"
-          NOTES="Automated Unsloth audio.cpp (audiocpp_server) prebuilt for upstream [0xShug0/audio.cpp ${UT}](https://github.com/0xShug0/audio.cpp/releases/tag/${UT}) at \`${COMMIT}\`. Every bundle statically links eSpeak-ng (GPL-3.0-or-later), so the binaries are distributed as a GPL-3.0-or-later combined work; see COPYING-NOTICE.txt and licenses/ inside each bundle. Linux CUDA bundles are lean: they load cudart, cuBLAS and cuFFT from the host (Unsloth Studio supplies them from PyTorch's CUDA wheels). audio-cpp-prebuilt-manifest.json and audio-cpp-prebuilt-sha256.json describe every asset."
+          NOTES="Automated Unsloth audio.cpp (audiocpp_server) prebuilt for upstream [0xShug0/audio.cpp ${UT}](https://github.com/0xShug0/audio.cpp/releases/tag/${UT}) at \`${COMMIT}\`. Every bundle statically links eSpeak-ng (GPL-3.0-or-later), so the binaries are distributed as a GPL-3.0-or-later combined work; see COPYING-NOTICE.txt and licenses/ inside each bundle. Linux CUDA bundles are lean: they load cudart and cuBLAS from the host (Unsloth Studio supplies them from PyTorch's CUDA wheels). No bundle links cuFFT: NeuTTS, MioTTS and Plapre codecs run on CPU instead of CUDA. audio-cpp-prebuilt-manifest.json and audio-cpp-prebuilt-sha256.json describe every asset."
           # A leftover draft is a failed earlier run: replace it.
           if [ "$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft 2>/dev/null || true)" = "true" ]; then
             gh release delete "$TAG" --repo "$REPO" --yes --cleanup-tag

@@ -25,10 +25,6 @@
     {
       "relative_path": "libcublas/windows-arm64/libcublas-windows-arm64-13.7.0.27-archive.zip",
       "sha256": "932794dcd1e67e152ab2aeaf32ee8141ded807c6ea6d8f85692c40b02fdd09d7"
-    },
-    {
-      "relative_path": "libcufft/windows-arm64/libcufft-windows-arm64-12.4.0.34-archive.zip",
-      "sha256": "fdc54525c2de814a5545b8d98a2a819916c1fa24d6559b8ee96e5d15cb850d87"
     }
   ]
 }

@@ -28,8 +28,8 @@ Modes:
                       audio-cpp-prebuilt-sha256.json, read from each bundle's
                       embedded info so the manifest cannot disagree with it.
 
-Lean CUDA contract: Linux CUDA bundles link cudart / cuBLAS / cuFFT
-dynamically and ship none of them (Studio loads them from torch's nvidia-*
+Lean CUDA contract: Linux CUDA bundles link cudart / cuBLAS
+dynamically and ship none of them, and never link cuFFT (Studio loads them from torch's nvidia-*
 wheels); Windows CUDA bundles carry them only in the separate cudart zip. No
 bundle may carry or need NCCL. Curation refuses to break either rule.
 """
@@ -80,9 +80,7 @@ BUNDLE_RE = re.compile(
     r"^audio-(?P<tag>.+)-bin-(?P<os>ubuntu|windows|macos)-(?P<arch>x64|arm64)-"
     r"(?P<accel>[A-Za-z0-9._-]+)\.(?P<ext>tar\.gz|zip)$"
 )
-# "cufft": cuFFT alone, for hosts whose llama.cpp install already carries cudart + cuBLAS (Windows ARM64).
-CUDART_RE = re.compile(
-    r"^audio-(?P<tag>.+)-(?P<kind>cudart|cufft)-windows-(?P<arch>x64|arm64)-(?P<accel>cuda[0-9.]+)\.zip$")
+CUDART_RE = re.compile(r"^audio-(?P<tag>.+)-cudart-windows-(?P<arch>x64|arm64)-(?P<accel>cuda[0-9.]+)\.zip$")
 
 # Never in a bundle: the lean CUDA runtime is the host's (torch) or the
 # companion zip's, and NCCL must not be linked at all.
@@ -90,7 +88,7 @@ FORBIDDEN_IN_BUNDLE = re.compile(
     r"^(lib)?(cudart|cublas|cublasLt|cufft|nccl|nvrtc|nvJitLink)(64)?([._-].*)?\.(so(\.\d+)*|dll|dylib)$",
     re.I,
 )
-CUDART_DLL_RE = re.compile(r"^(cudart64|cublas64|cublasLt64|cufft64)_[0-9]+\.dll$", re.I)
+CUDART_DLL_RE = re.compile(r"^(cudart64|cublas64|cublasLt64)_[0-9]+\.dll$", re.I)
 
 _C_ENV = {**os.environ, "LC_ALL": "C", "LANG": "C"}
 _FIXED_MTIME = 1704067200  # 2024-01-01T00:00:00Z: byte-stable archives
@@ -356,6 +354,8 @@ def write_metadata(stage: Path, cfg: dict, asset: str, files: list[str], espeak:
         "cuda_toolkit": cfg.get("cuda_toolkit") or None,
         "cuda_architectures": sms or None,
         "cuda_runtime_bundled": False if backend == "cuda" else None,
+        # Studio skips installing cuFFT for these; older bundles (no key) still link it.
+        "cufft": False if backend == "cuda" else None,
         "min_os": cfg.get("min_os") or MIN_OS[os_name],
         "espeak_ng": {"version": espeak["version"], "commit": cfg["espeak_commit"],
                       "sha256": espeak["sha256"], "license": "GPL-3.0-or-later"},
@@ -485,12 +485,7 @@ def do_cudart(a: argparse.Namespace) -> int:
     stray = sorted(p.name for p in src.glob("*.dll") if p not in dlls)
     if stray:
         die("unexpected DLLs in the CUDA runtime dir: " + ", ".join(stray))
-    kind = "cufft" if a.cufft_only else "cudart"
-    if a.cufft_only:
-        dlls = [p for p in dlls if p.name.lower().startswith("cufft64_")]
-        if len(dlls) != 1:
-            die(f"expected one cufft64_*.dll in {src}, found {len(dlls)}")
-    name = f"audio-{a.tag}-{kind}-windows-{a.arch}-{a.accel}.zip"
+    name = f"audio-{a.tag}-cudart-windows-{a.arch}-{a.accel}.zip"
     if not CUDART_RE.match(name):
         die(f"{name} breaks the cudart naming contract")
     out = Path(a.out_dir)
@@ -552,7 +547,7 @@ def do_aggregate(a: argparse.Namespace) -> int:
             "os": m.group("os"), "arch": info["arch"], "accel": info["accel"], "backend": info["backend"],
             "runtime_line": info.get("runtime_line"), "cuda_toolkit": info.get("cuda_toolkit"),
             "cuda_architectures": info.get("cuda_architectures"),
-            "cuda_runtime_bundled": info.get("cuda_runtime_bundled"),
+            "cuda_runtime_bundled": info.get("cuda_runtime_bundled"), "cufft": info.get("cufft"),
             "min_os": info.get("min_os"), "espeak": info.get("espeak"),
             "espeak_ng": info.get("espeak_ng"), "server_sha256": info.get("server_sha256"),
             "server_version": info.get("server_version"), "sha256": digest,
@@ -566,11 +561,10 @@ def do_aggregate(a: argparse.Namespace) -> int:
         if m.group("tag") != a.tag:
             die(f"{r.name} is not tagged {a.tag}")
         digest = sha256_file(r)
-        kind = "cuda-runtime" if m.group("kind") == "cudart" else "cuda-runtime-cufft"
-        artifacts.append({"asset": r.name, "kind": kind, "os": "windows", "arch": m.group("arch"),
+        artifacts.append({"asset": r.name, "kind": "cuda-runtime", "os": "windows", "arch": m.group("arch"),
                           "accel": m.group("accel"), "backend": "cuda", "runtime_line": m.group("accel"),
                           "sha256": digest, "size": r.stat().st_size})
-        sha_index[r.name] = {"kind": f"windows-{m.group('arch')}-{m.group('accel')}-{kind}",
+        sha_index[r.name] = {"kind": f"windows-{m.group('arch')}-{m.group('accel')}-cuda-runtime",
                              "repo": a.source_repo, "sha256": digest, "source_commit": a.commit,
                              "upstream_tag": a.upstream_tag}
     for p in sorted([*dist.glob("audio.cpp-source-*.tar.gz"), *dist.glob("espeak-ng-source-*.tar.gz")]):
@@ -601,7 +595,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dist", help="aggregate: dir holding the built archives")
     ap.add_argument("--out", help="aggregate: dir for the sidecars (default --dist)")
     ap.add_argument("--cudart-dir", help="Windows: dir holding one CUDA line's runtime DLLs")
-    ap.add_argument("--cufft-only", action="store_true", help="with --cudart-dir: package cuFFT alone")
     ap.add_argument("--bin-dir")
     ap.add_argument("--src-dir")
     ap.add_argument("--out-dir")
@@ -619,8 +612,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--espeak-commit", help="eSpeak-ng commit of the tag the build fetched (40 hex)")
     ap.add_argument("--no-run", action="store_true", help="do not run --version (GPU-less runner)")
     a = ap.parse_args(argv)
-    if a.cufft_only and not a.cudart_dir:
-        die("--cufft-only needs --cudart-dir")
     if a.emit_espeak_source:
         return emit_espeak_source(Path(a.dist), a.tag)
     if a.emit_manifest or a.emit_sha256:
