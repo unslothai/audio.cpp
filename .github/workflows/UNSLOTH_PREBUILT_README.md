@@ -213,7 +213,7 @@ Each release also carries `audio-cpp-prebuilt-manifest.json`,
 ### Lean Linux CUDA bundles
 
 Like unslothai/llama.cpp's Linux CUDA bundles, `ubuntu-x64-cuda12` /
-`ubuntu-x64-cuda13` link cudart and cuBLAS (and through it cuBLASLt)
+`ubuntu-x64-cuda13` / `ubuntu-arm64-cuda13` link cudart and cuBLAS (and through it cuBLASLt)
 **dynamically and ship none of them**: Studio supplies them from PyTorch's
 `nvidia-*` wheels on the loader path. NCCL is off (`GGML_CUDA_NCCL=OFF`); the
 earlier Etherll bundle NEEDed `libnccl.so.2` and could not start without torch.
@@ -237,7 +237,8 @@ CUDA architectures (both lines; CUDA 13 dropped sm_50-72):
 audio.cpp rewrites `120` to `120a` (Blackwell arch-specific SASS), and
 arch-specific PTX cannot JIT anywhere else, so the forward-compatible PTX is
 `compute_100` (sm_103 runs the sm_100 SASS; sm_110/121 and future GPUs JIT from
-the PTX). Fatbins use ggml's `-compress-mode=size`. Expect roughly 200 MB per
+the PTX). `ubuntu-arm64-cuda13` adds `121-real`, so a DGX Spark gets its own SASS
+instead of a first-run JIT. Fatbins use ggml's `-compress-mode=size`. Expect roughly 200 MB per
 Linux CUDA bundle (vs about 1 GB for a bundle carrying the CUDA libraries).
 
 Windows x64 CUDA bundles use `GGML_BACKEND_DL` (kernels once, in `ggml-cuda.dll`)
