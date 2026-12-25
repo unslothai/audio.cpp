@@ -105,10 +105,10 @@ index b0ed0504..f47a48c2 100644
          COMMAND $<TARGET_FILE:audiocpp_espeak_pack> "${_espeak_build}/espeak-ng-data" "${_espeak_package}"
 diff --git a/include/engine/framework/core/llama_ggml_compat.h b/include/engine/framework/core/llama_ggml_compat.h
 new file mode 100644
-index 00000000..4fd3a31b
+index 00000000..e87f01a5
 --- /dev/null
 +++ b/include/engine/framework/core/llama_ggml_compat.h
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,209 @@
 +// SPDX-License-Identifier: AGPL-3.0-only
 +// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 +//
@@ -234,6 +234,12 @@ index 00000000..4fd3a31b
 +
 +ggml_tensor * ggml_affine(ggml_context * ctx, ggml_tensor * x, ggml_tensor * scale, ggml_tensor * bias, int axis);
 +ggml_tensor * ggml_rsqrt_compat(ggml_context * ctx, ggml_tensor * a);
++// llama.cpp has no reciprocal root, so the sources keep external/ggml's call and get it as a division here.
++constexpr ggml_unary_op GGML_UNARY_OP_RSQRT = GGML_UNARY_OP_COUNT;  // not an operation of its own
++inline ggml_tensor * audiocpp_unary(ggml_context * ctx, ggml_tensor * a, ggml_unary_op op) {
++    return op == GGML_UNARY_OP_RSQRT ? ggml_rsqrt_compat(ctx, a) : ggml_unary(ctx, a, op);
++}
++#define ggml_unary audiocpp_unary
 +inline ggml_tensor * ggml_gelu_erf_approx(ggml_context * ctx, ggml_tensor * a) { return ggml_gelu_erf(ctx, a); }
 +ggml_tensor * ggml_flash_attn_f16_head40(
 +    ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, float scale);
@@ -778,19 +784,6 @@ index 00000000..448f0620
 +    }
 +    return open_gguf(file.get(), params, path);
 +}
-diff --git a/src/framework/modules/norm_modules.cpp b/src/framework/modules/norm_modules.cpp
-index 04dbab1a..e6bc99ec 100644
---- a/src/framework/modules/norm_modules.cpp
-+++ b/src/framework/modules/norm_modules.cpp
-@@ -213,7 +213,7 @@ core::TensorValue build_vectorized_rms_norm(
-     auto mean = ReduceSumModule({-1}).build(ctx, reduced);
-     mean = ScaleBiasModule({1.0f / static_cast<float>(width), 0.0f}).build(ctx, mean);
-     mean = ScaleBiasModule({1.0f, eps}).build(ctx, mean);
--    const auto inverse = core::wrap_tensor(ggml_unary(ctx.ggml, mean.tensor, GGML_UNARY_OP_RSQRT),
-+    const auto inverse = core::wrap_tensor(ggml_rsqrt_compat(ctx.ggml, mean.tensor),
-         mean.shape, GGML_TYPE_F32);
-     value = MulModule(true).build(ctx, value, inverse);
-     return core::reshape_tensor(ctx, value, input.shape);
 diff --git a/src/framework/sampling/torch_random.cpp b/src/framework/sampling/torch_random.cpp
 index a4f36045..9b5ae513 100644
 --- a/src/framework/sampling/torch_random.cpp
@@ -859,16 +852,3 @@ index e81bd4e2..5b29489f 100644
              (!core::uses_host_graph_plan(backend_type_) &&
               latents.frames > decode_direct_frame_limit(backend_type_));
          engine::debug::trace_log_scalar("ace_step.vae.decode.chunk_frames", kChunkFrames);
-diff --git a/src/models/dbs/graph.cpp b/src/models/dbs/graph.cpp
-index 59589931..0761934b 100644
---- a/src/models/dbs/graph.cpp
-+++ b/src/models/dbs/graph.cpp
-@@ -140,7 +140,7 @@ ggml_tensor * GraphBuilder::group_norm(ggml_tensor * x, const std::string & name
-         auto * centered = ggml_sub(g, x, mean(x));
-         auto * variance = ggml_scale_bias(g, mean(ggml_sqr(g, centered)), 1, eps);
-         if (ctx.backend_type == core::BackendType::Cuda || ctx.backend_type == core::BackendType::Cpu) {
--            normalized = ggml_mul(g, centered, ggml_unary(g, variance, GGML_UNARY_OP_RSQRT));
-+            normalized = ggml_mul(g, centered, ggml_rsqrt_compat(g, variance));
-         } else {
-             normalized = ggml_div(g, centered, ggml_sqrt(g, variance));
-         }
