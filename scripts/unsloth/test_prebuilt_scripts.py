@@ -209,7 +209,6 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self.assertFalse(pb.FORBIDDEN_IN_BUNDLE.match("libggml-cuda.so"))
 
     def test_libgomp_ships_with_its_license(self):
-        # A plain Ubuntu has no libgomp.so.1, so a bundle that needs it carries it.
         host = shutil.copy2(shutil.which("true"), self.tmp / "libgomp.so.1.0.0")
         real = pb._elf_needed
 

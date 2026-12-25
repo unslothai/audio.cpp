@@ -7,8 +7,8 @@ Modes:
 
   package (default)   Curate one audiocpp_server bundle from a build's bin dir:
                       the server, the local shared-library closure (dlopen'd
-                      ggml CPU variants included; on Linux also libgomp.so.1,
-                      which a plain Ubuntu lacks), espeak-ng-data.bin, LICENSE,
+                      ggml CPU variants included; on Linux also libgomp.so.1),
+                      espeak-ng-data.bin, LICENSE,
                       licenses/ (eSpeak-ng GPL text + source offer, vendored
                       notices), BUILD_INFO.txt (Unsloth fingerprint) and an
                       embedded UNSLOTH_AUDIO_CPP_PREBUILT_INFO.json whose keys
@@ -89,7 +89,7 @@ FORBIDDEN_IN_BUNDLE = re.compile(
     r"^(lib)?(cudart|cublas|cublasLt|cufft|nccl|nvrtc|nvJitLink)(64)?([._-].*)?\.(so(\.\d+)*|dll|dylib)$",
     re.I,
 )
-# GCC's OpenMP runtime. Ubuntu installs it with a compiler, not by default, so the bundle carries it.
+# GCC's OpenMP runtime; a plain Ubuntu lacks it, so the bundle carries it.
 LIBGOMP = "libgomp.so.1"
 CUDART_DLL_RE = re.compile(r"^(cudart64|cublas64|cublasLt64)_[0-9]+\.dll$", re.I)
 
@@ -170,7 +170,6 @@ def _copy(bin_dir: Path, stage: Path, name: str, symlinks: bool) -> None:
 
 
 def _host_library(name: str) -> Path | None:
-    """The build host's own copy of a library for this machine's architecture."""
     triplet = os.uname().machine + "-linux-gnu"
     for d in (f"/usr/lib/{triplet}", f"/lib/{triplet}", "/usr/lib64", "/lib64", "/usr/lib"):
         p = Path(d, name)
@@ -281,7 +280,6 @@ def emit_espeak_source(dist: Path, tag: str) -> int:
 
 
 def write_libgomp_license(dest: Path) -> None:
-    """The distribution's own copyright file (GPL-3.0 with the GCC Runtime Library Exception) and source."""
     copyright_file = Path("/usr/share/doc/libgomp1/copyright")
     if not copyright_file.is_file():
         die(f"{copyright_file} missing: cannot ship {LIBGOMP} without its license")

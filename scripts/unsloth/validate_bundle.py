@@ -14,7 +14,7 @@ Checks, in order (any failure exits 1):
                 cuBLAS / cuBLASLt the host supplies; nothing NEEDs
                 libnccl or libcufft; newest GLIBC_ symbol <= --max-glibc; no dynamic
                 libstdc++; anything outside glibc and the GPU driver stack
-                (libgomp.so.1) comes from the bundle, not the runner.
+                comes from the bundle, not the runner.
                 macOS: every non-system dylib reference resolves in the
                 bundle. Windows: every imported DLL is in the bundle, in
                 System32, or on the CUDA allowlist; the MSVC runtime only in the bundle.
@@ -59,7 +59,7 @@ MOONSHINE = {"file": "Moonshine-Streaming-GGUF/moonshine-streaming-tiny-q8_0.ggu
 SMOKE_TEXT = "Hello from Unsloth. The quick brown fox jumps over the lazy dog."
 FORBIDDEN_IN_BUNDLE = re.compile(
     r"^(lib)?(cudart|cublas|cublasLt|cufft|nccl|nvrtc|nvJitLink)(64)?([._-].*)?\.(so(\.\d+)*|dll|dylib)$", re.I)
-# On every Linux host: glibc. The Vulkan loader comes with any Vulkan driver (mesa depends on it).
+# libvulkan comes with any Vulkan driver (mesa depends on it).
 LINUX_HOST_LIBS = re.compile(r"^(ld-linux[\w-]*|libc|libm|libdl|librt|libpthread|libvulkan)\.so\.\d+$")
 # Host-provided on Windows: the NVIDIA driver (nvcuda), the cudart companion zip
 # or torch (CUDA runtime), and any GPU driver (the Vulkan loader).
