@@ -88,12 +88,26 @@ index 1d30fb6a..f3213aa7 100644
  namespace minitts::app {
  namespace {
  
+diff --git a/cmake/espeak_static.cmake b/cmake/espeak_static.cmake
+index b0ed0504..11ddc310 100644
+--- a/cmake/espeak_static.cmake
++++ b/cmake/espeak_static.cmake
+@@ -77,6 +77,9 @@ else()
+     add_executable(audiocpp_espeak_pack tools/espeak_data_pack.cpp src/framework/text/espeak_data.cpp)
+     target_include_directories(audiocpp_espeak_pack PRIVATE "${PROJECT_SOURCE_DIR}/include")
+     target_link_libraries(audiocpp_espeak_pack PRIVATE ggml-base)
++    if (AUDIOCPP_LLAMA_RUNTIME)
++        target_sources(audiocpp_espeak_pack PRIVATE src/framework/core/llama_ggml_compat.cpp)
++    endif()
+     set(_espeak_package "${_espeak_root}/espeak-ng-data.bin")
+     add_custom_command(OUTPUT "${_espeak_package}"
+         COMMAND $<TARGET_FILE:audiocpp_espeak_pack> "${_espeak_build}/espeak-ng-data" "${_espeak_package}"
 diff --git a/include/engine/framework/core/llama_ggml_compat.h b/include/engine/framework/core/llama_ggml_compat.h
 new file mode 100644
-index 00000000..3fa263fa
+index 00000000..cbb5f40d
 --- /dev/null
 +++ b/include/engine/framework/core/llama_ggml_compat.h
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,204 @@
 +// SPDX-License-Identifier: AGPL-3.0-only
 +// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 +//
@@ -110,6 +124,7 @@ index 00000000..3fa263fa
 +#include <gguf.h>
 +
 +#include <cstdint>
++#include <cstdio>
 +#include <string>
 +#include <string_view>
 +
@@ -263,9 +278,11 @@ index 00000000..3fa263fa
 +// The backends of the llama.cpp package beside the server, as `--version` names them ("cpu,cuda").
 +std::string audiocpp_runtime_backends();
 +
-+// Refuses a file with audio.cpp's own weight types, whose ids mean something else here.
++// Read through a buffer. Refuses a file with audio.cpp's own weight types, whose ids mean something else here.
 +gguf_context * audiocpp_gguf_init_from_file(const char * path, gguf_init_params params);
++gguf_context * audiocpp_gguf_init_from_file_ptr(std::FILE * file, gguf_init_params params);
 +#define gguf_init_from_file audiocpp_gguf_init_from_file
++#define gguf_init_from_file_ptr audiocpp_gguf_init_from_file_ptr
 +
 +// No equivalent: these fail with a clear error when a model asks for them.
 +constexpr ggml_type GGML_TYPE_FP8_E4M3 = GGML_TYPE_COUNT;  // one scale per 128 weights; llama.cpp's F8_E4M3 has none
@@ -297,10 +314,10 @@ index 00000000..3fa263fa
 +#endif
 diff --git a/src/framework/core/llama_ggml_compat.cpp b/src/framework/core/llama_ggml_compat.cpp
 new file mode 100644
-index 00000000..ad8d173a
+index 00000000..48dcda2a
 --- /dev/null
 +++ b/src/framework/core/llama_ggml_compat.cpp
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,449 @@
 +// SPDX-License-Identifier: AGPL-3.0-only
 +// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 +
@@ -308,13 +325,17 @@ index 00000000..ad8d173a
 +
 +#include "ggml-impl.h"  // struct ggml_cgraph; the slim build pairs with exactly one ggml tree
 +
++#include <algorithm>
++#include <cerrno>
 +#include <cmath>
 +#include <cstdio>
 +#include <cstdlib>
 +#include <cstring>
 +#include <deque>
++#include <memory>
 +#include <stdexcept>
 +#include <string>
++#include <vector>
 +
 +namespace {
 +
@@ -609,24 +630,66 @@ index 00000000..ad8d173a
 +    return found;
 +}
 +
-+// audio.cpp's own types have the ids 42 to 45, which mean other formats in llama.cpp (Q2_0, F8_E4M3). Read before ggml
-+// does: ggml would see wrong sizes, or worse, fitting ones.
 +namespace {
 +
++// llama.cpp reads a GGUF array one element at a time. From a buffer that is quick; with one fread per byte the embedded
++// files of a model (tokenizers, eSpeak data) took seconds.
++class GgufFile {
++public:
++    explicit GgufFile(std::FILE * file) : file_(file), origin_(tell()), buffer_(size_t{1} << 20) {
++        if (seek(0, SEEK_END)) {
++            size_ = tell() - origin_;
++        }
++    }
++
++    size_t read(void * output, uint64_t offset, size_t length) {
++        if (offset < start_ || offset - start_ > filled_ || length > filled_ - (offset - start_)) {
++            if (!seek(static_cast<int64_t>(origin_ + offset), SEEK_SET)) {
++                return 0;
++            }
++            if (length >= buffer_.size()) {
++                return std::fread(output, 1, length, file_);
++            }
++            start_ = offset;
++            filled_ = std::fread(buffer_.data(), 1, buffer_.size(), file_);
++            length = std::min(length, filled_);
++        }
++        std::memcpy(output, buffer_.data() + (offset - start_), length);
++        return length;
++    }
++
++    uint64_t size() const { return size_; }
++
++private:
++#ifdef _WIN32
++    bool seek(int64_t offset, int origin) { return _fseeki64(file_, offset, origin) == 0; }
++    uint64_t tell() const { return static_cast<uint64_t>(_ftelli64(file_)); }
++#else
++    bool seek(int64_t offset, int origin) { return fseeko(file_, static_cast<off_t>(offset), origin) == 0; }
++    uint64_t tell() const { return static_cast<uint64_t>(ftello(file_)); }
++#endif
++
++    std::FILE * file_;
++    uint64_t origin_;
++    uint64_t size_ = 0;
++    uint64_t start_ = 0;
++    size_t filled_ = 0;
++    std::vector<uint8_t> buffer_;
++};
++
 +struct HeaderReader {
-+    std::FILE * file;
++    GgufFile & file;
++    uint64_t offset = 0;
 +    bool ok = true;
 +    template <typename T> T read() {
 +        T value{};
-+        ok = ok && std::fread(&value, sizeof(value), 1, file) == 1;
++        ok = ok && file.read(&value, offset, sizeof(value)) == sizeof(value);
++        offset += sizeof(value);
 +        return value;
 +    }
 +    void skip(uint64_t bytes) {
-+        for (; ok && bytes > 0;) {
-+            const uint64_t step = bytes < (1ull << 30) ? bytes : (1ull << 30);
-+            ok = std::fseek(file, static_cast<long>(step), SEEK_CUR) == 0;
-+            bytes -= step;
-+        }
++        ok = ok && offset <= file.size() && bytes <= file.size() - offset;
++        offset += ok ? bytes : 0;
 +    }
 +    void skip_value(uint32_t type) {
 +        static constexpr uint64_t sizes[] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
@@ -636,9 +699,12 @@ index 00000000..ad8d173a
 +            const auto element = read<uint32_t>();
 +            const auto count = read<uint64_t>();
 +            if (element < 13 && sizes[element] != 0) {
++                ok = ok && count <= file.size();
 +                skip(sizes[element] * count);
++            } else if (element == GGUF_TYPE_STRING) {
++                for (uint64_t i = 0; ok && i < count; ++i) skip(read<uint64_t>());
 +            } else {
-+                for (uint64_t i = 0; ok && i < count; ++i) skip_value(element);
++                ok = false;
 +            }
 +        } else if (type < 13) {
 +            skip(sizes[type]);
@@ -648,44 +714,58 @@ index 00000000..ad8d173a
 +    }
 +};
 +
-+const char * foreign_type(const char * path) {
-+    std::FILE * file = std::fopen(path, "rb");
-+    if (file == nullptr) return nullptr;
++// audio.cpp's own types have the ids 42 to 45, which mean other formats in llama.cpp (Q2_0, F8_E4M3). Looked up before
++// ggml reads the file: it would see wrong sizes, or worse, fitting ones.
++const char * foreign_type(GgufFile & file) {
 +    HeaderReader in{file};
-+    const char * found = nullptr;
-+    const bool gguf = in.read<uint32_t>() == 0x46554747;  // "GGUF"
++    if (in.read<uint32_t>() != 0x46554747) return nullptr;  // "GGUF"
 +    in.read<uint32_t>();
 +    const auto tensors = in.read<uint64_t>();
 +    const auto values = in.read<uint64_t>();
-+    for (uint64_t i = 0; gguf && in.ok && i < values; ++i) {
++    for (uint64_t i = 0; in.ok && i < values; ++i) {
 +        in.skip(in.read<uint64_t>());
 +        in.skip_value(in.read<uint32_t>());
 +    }
-+    for (uint64_t i = 0; gguf && in.ok && found == nullptr && i < tensors; ++i) {
++    for (uint64_t i = 0; in.ok && i < tensors; ++i) {
 +        in.skip(in.read<uint64_t>());
 +        in.skip(uint64_t{8} * in.read<uint32_t>());
 +        const auto type = in.read<uint32_t>();
 +        in.read<uint64_t>();
 +        if (in.ok && type >= 42 && type <= 45) {
 +            static constexpr const char * names[] = {"I8_S", "I2_S", "TQ2_1", "FP8_E4M3"};
-+            found = names[type - 42];
++            return names[type - 42];
 +        }
 +    }
-+    std::fclose(file);
-+    return found;
++    return nullptr;
++}
++
++gguf_context * open_gguf(std::FILE * stream, gguf_init_params params, const char * path) {
++    GgufFile file(stream);
++    if (const char * type = foreign_type(file)) {
++        throw std::runtime_error(
++            std::string("This model file has weights in audio.cpp's own format ") + type +
++            ", which Unsloth's shared runtime cannot read. Please use another version of the model, for example Q8_0" +
++            (path != nullptr ? std::string(": ") + path : std::string()));
++    }
++    const auto read = [](void * user, void * output, uint64_t offset, size_t length) {
++        return static_cast<GgufFile *>(user)->read(output, offset, length);
++    };
++    return gguf_init_from_callback(read, &file, 0, file.size(), params);
 +}
 +
 +}  // namespace
 +
-+#undef gguf_init_from_file
++gguf_context * audiocpp_gguf_init_from_file_ptr(std::FILE * file, gguf_init_params params) {
++    return file == nullptr ? nullptr : open_gguf(file, params, nullptr);
++}
++
 +gguf_context * audiocpp_gguf_init_from_file(const char * path, gguf_init_params params) {
-+    if (const char * type = foreign_type(path)) {
-+        throw std::runtime_error(
-+            std::string("This model file has weights in audio.cpp's own format ") + type +
-+            ", which Unsloth's shared runtime cannot read. Please use another version of the model, for example Q8_0: " +
-+            path);
++    const std::unique_ptr<std::FILE, int (*)(std::FILE *)> file(ggml_fopen(path, "rb"), std::fclose);
++    if (file == nullptr) {
++        std::fprintf(stderr, "error: cannot open GGUF file '%s': %s\n", path, std::strerror(errno));
++        return nullptr;
 +    }
-+    return gguf_init_from_file(path, params);
++    return open_gguf(file.get(), params, path);
 +}
 diff --git a/src/framework/modules/norm_modules.cpp b/src/framework/modules/norm_modules.cpp
 index 04dbab1a..e6bc99ec 100644
@@ -713,6 +793,47 @@ index a4f36045..9b5ae513 100644
      if (policy.cuda_fast_path) {
          throw std::runtime_error("torch CUDA TensorIterator randn fast path was requested but CUDA runtime was not built");
      }
+diff --git a/src/framework/text/espeak_data.cpp b/src/framework/text/espeak_data.cpp
+index 592d9256..58a54c94 100644
+--- a/src/framework/text/espeak_data.cpp
++++ b/src/framework/text/espeak_data.cpp
+@@ -6,6 +6,7 @@
+ #include <iomanip>
+ #include <map>
+ #include <memory>
++#include <mutex>
+ #include <random>
+ #include <set>
+ #include <sstream>
+@@ -157,7 +158,7 @@ void pack_espeak_data(const fs::path & directory, const fs::path & output) {
+     if (!out) throw std::runtime_error("Cannot write eSpeak data GGUF");
+ }
+ 
+-fs::path materialize_espeak_data(const fs::path & package) {
++static fs::path unpack_espeak_data(const fs::path & package) {
+     if (fs::file_size(package) > limit) throw std::runtime_error("eSpeak GGUF exceeds 64 MiB limit");
+ #ifdef _WIN32
+     std::unique_ptr<FILE, decltype(&fclose)> input(_wfopen(package.c_str(), L"rb"), fclose);
+@@ -229,4 +230,19 @@ fs::path materialize_espeak_data(const fs::path & package) {
+     }
+     throw std::runtime_error("Cannot publish eSpeak cache entry");
+ }
++
++fs::path materialize_espeak_data(const fs::path & package) {
++    // Every request asks. Reading and comparing 18 MB is needed once per process, unless the package or the cache changed.
++    static std::mutex mutex;
++    static std::map<std::string, fs::path> checked;
++    std::error_code error;
++    const auto key = package.u8string() + '|' + std::to_string(fs::file_size(package, error)) + '|' +
++        std::to_string(fs::last_write_time(package, error).time_since_epoch().count());
++    const std::lock_guard<std::mutex> lock(mutex);
++    auto & data = checked[key];
++    if (data.empty() || !fs::is_regular_file(data / "phontab", error)) {
++        data = unpack_espeak_data(package);
++    }
++    return data;
++}
+ }
 diff --git a/src/models/dbs/graph.cpp b/src/models/dbs/graph.cpp
 index 59589931..0761934b 100644
 --- a/src/models/dbs/graph.cpp

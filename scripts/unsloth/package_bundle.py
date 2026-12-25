@@ -162,17 +162,13 @@ def slim_pairing(os_name: str, stage: Path, llama_dir: Path, tag: str, tree: str
     server = stage / _server_name(os_name)
     if os_name == "windows":
         from validate_bundle import _pe_imports as needs
-        base = "ggml-base.dll"
-    elif os_name == "macos":
-        needs, base = _macho_refs, "libggml-base.dylib"
     else:
-        needs, base = _elf_needed, "libggml-base.so"
-    if not (llama_dir / base).is_file():
-        die(f"no {base} in the paired llama.cpp package {llama_dir}")
+        needs = _macho_refs if os_name == "macos" else _elf_needed
     here = {p.name.lower() if os_name == "windows" else p.name: p.name for p in llama_dir.iterdir()}
     fold = str.lower if os_name == "windows" else str
     direct = [here[fold(n)] for n in needs(server) if fold(n) in here]
-    if not any("ggml-base" in n for n in direct):
+    base = next((n for n in direct if "ggml-base" in n), None)
+    if base is None:
         die(f"{server.name} does not link the ggml of {llama_dir}; it needs {', '.join(needs(server))}")
     openmp = [here[fold(n)] for n in needs((llama_dir / base).resolve())
               if fold(n) in here and n.lower().startswith("libomp")]

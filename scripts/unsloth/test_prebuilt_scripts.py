@@ -268,7 +268,6 @@ class PrebuiltScriptsTest(unittest.TestCase):
         lib("base", "libggml-base.so.2", llama / "libomp.so.5")
         lib("ggml", "libggml.so.2", llama / "libggml-base.so.2")
         lib("cuda", "libggml-cuda.so", llama / "libggml-base.so.2")
-        (llama / "libggml-base.so").symlink_to("libggml-base.so.2")
         (self.tmp / "m.c").write_text("int main(void) { return 0; }\n")
         subprocess.run(["gcc", "-Wl,--no-as-needed", str(self.tmp / "m.c"), "-o", str(self.bin / "audiocpp_server"),
                         str(llama / "libggml.so.2"), str(llama / "libggml-base.so.2")], check=True)
