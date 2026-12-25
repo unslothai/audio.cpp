@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/unsloth"))
-from test_prebuilt_scripts import write_cufft_fixture  # noqa: E402
+from test_prebuilt_scripts import write_cuda_graph_fixture, write_cufft_fixture  # noqa: E402
 CXX = shutil.which("c++") or shutil.which("g++")
 RELATIVE_SOURCE = Path("src/framework/core/attention_fallback.cpp")
 
@@ -87,6 +87,7 @@ class ExportedCudaProbeTest(unittest.TestCase):
                 'set(AUDIOCPP_GIT_SHA "unknown")\nset(AUDIOCPP_GIT_DATE "unknown")\n'
                 'if (GIT_FOUND)\nendif()\n', newline="\n")
             write_cufft_fixture(source)
+            write_cuda_graph_fixture(source)
             (source / "cmake").mkdir()
             (source / "cmake/espeak_patch.cmake").write_text("# upstream eSpeak patch\n", newline="\n")
             # tooling/ keeps the repo layout stamp_source.sh resolves ../../tools/cmake/ against.
@@ -95,7 +96,8 @@ class ExportedCudaProbeTest(unittest.TestCase):
             (scripts / "patches").mkdir(parents=True)
             patch = scripts / "patches/cuda-runtime-capability-probe.patch"
             patch.write_text((ROOT / "scripts/unsloth/patches" / patch.name).read_text(), newline="\n")
-            shutil.copy(ROOT / "scripts/unsloth/drop_cufft.py", scripts / "drop_cufft.py")
+            for name in ("drop_cufft.py", "fix_cuda_graph_update.py"):
+                shutil.copy(ROOT / "scripts/unsloth" / name, scripts / name)
             stamp = scripts / "stamp_source.sh"
             stamp.write_text((ROOT / "scripts/unsloth/stamp_source.sh").read_text(), newline="\n")
             espeak = tooling / "tools/cmake/espeak_patch.cmake"

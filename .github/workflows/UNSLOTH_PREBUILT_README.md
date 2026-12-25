@@ -233,13 +233,6 @@ vocoder) fail with `cuFFT is not supported in this audio.cpp build ...`; they
 still run on CPU, Vulkan and Metal. `UNSLOTH_AUDIO_CPP_PREBUILT_INFO.json` and the
 manifest carry `"cufft": false` on CUDA bundles.
 
-### CUDA graphs on Hopper and datacenter Blackwell
-
-`scripts/unsloth/fix_cuda_graph_update.py` (run by `stamp_source.sh`) makes a
-captured CUDA graph anew there instead of updating it. cuBLAS uses kernels with
-thread block clusters on these cards, and `cudaGraphExecUpdate` can report success
-for such a graph although its next launch never ends. RTX cards are unchanged.
-
 CUDA architectures (both lines; CUDA 13 dropped sm_50-72):
 `75-real;80-real;86-real;89-real;90-real;100-real;120-real;100-virtual`.
 audio.cpp rewrites `120` to `120a` (Blackwell arch-specific SASS), and
@@ -252,6 +245,13 @@ Linux CUDA bundle (vs about 1 GB for a bundle carrying the CUDA libraries).
 Windows x64 CUDA bundles use `GGML_BACKEND_DL` (kernels once, in `ggml-cuda.dll`)
 and get the runtime DLLs from the separate `-cudart-` zip, which Studio skips
 when the running torch already ships that CUDA line.
+
+### CUDA graphs on Hopper and datacenter Blackwell
+
+`scripts/unsloth/fix_cuda_graph_update.py` (run by `stamp_source.sh`) makes a
+captured CUDA graph anew there instead of updating it. cuBLAS uses kernels with
+thread block clusters on these cards, and `cudaGraphExecUpdate` can report success
+for such a graph although its next launch never ends. RTX cards are unchanged.
 
 ### Windows ARM64
 
