@@ -7,10 +7,13 @@ name: Unsloth audio.cpp prebuilt (slim, on llama.cpp's ggml)
 # unslothai/llama.cpp release, whatever its accelerator. Same pairing as whisper.cpp's slim bundles: the manifest names
 # the release (requires_llama_tag) and its ggml tree (requires_ggml_tree); the tree decides.
 #
-#   resolve   newest full release of this repo (its stamped source) + newest llama.cpp release. Nothing to do when a
-#             published <upstream>-slim.<N> already has that source and that ggml tree; else the next N.
+#   resolve   newest full release of this repo (its stamped source) + newest llama.cpp release. Their pair has the tag
+#             <full release>-slim-<first 12 digits of the ggml tree>; nothing to do when that is published.
 #   build     compile against that release's ggml, sign (Windows), test on its CPU package.
 #   assemble  coverage gate, manifest, checksums, publish as draft, then undraft.
+#
+# Always a PRERELEASE: Studio offers the newest normal release as the update, and versions that know nothing of slim
+# packages would otherwise find no package for their host in it.
 #
 # The full packages (unsloth-prebuilt.yml) stay as they are; a platform where slim is slower keeps them.
 
@@ -94,15 +97,12 @@ jobs:
           TREE="$(gh release download "$LT" --repo "$LLAMA_REPO" --pattern llama-prebuilt-manifest.json --output - | jq -r '.ggml_tree // empty')"
           for h in "$COMMIT" "$ESPEAK" "$TREE"; do printf '%s' "$h" | grep -qE '^[0-9a-f]{40}$' || { echo "refusing: '$h' is not a commit or tree id ($FULL, $LT)" >&2; exit 1; }; done
 
-          # The newest slim release of this upstream version, and what it was built from.
-          LAST="$(grep -E "^$(sed 's/[.]/[.]/g' <<<"$UT")-slim\.[0-9]+$" ours.txt | sort -V | tail -n 1 || true)"
+          # One release per pair, named so that Studio can ask for it without a search.
+          TAG="${FULL}-slim-${TREE:0:12}"
           BUILD=true
-          if [ -n "$LAST" ] && [ "$AUTO" = true ]; then
-            HAVE="$(gh release download "$LAST" --repo "$GITHUB_REPOSITORY" --pattern audio-cpp-prebuilt-manifest.json --output - \
-              | jq -r 'first(.artifacts[] | select(.install_kind=="slim")) | .requires_ggml_tree + " " + (.full_release // "")')"
-            if [ "$HAVE" = "$TREE $FULL" ]; then echo "$LAST already runs on the ggml of $LT; nothing to do"; BUILD=false; fi
+          if grep -qxF "$TAG" ours.txt; then
+            if [ "$AUTO" = true ]; then echo "$TAG is published; nothing to do"; BUILD=false; else IN_PUBLISH=false; fi
           fi
-          N="${LAST##*-slim.}"; TAG="${UT}-slim.$(( ${N:-0} + 1 ))"
           PUBLISH="$IN_PUBLISH"; [ "$AUTO" != true ] || PUBLISH=true
           {
             echo "build=$BUILD"; echo "publish=$PUBLISH"; echo "tag=$TAG"; echo "full_tag=$FULL"; echo "upstream_tag=$UT"
@@ -330,14 +330,14 @@ jobs:
             --tag "$TAG" --upstream-tag "$UT" --commit "$COMMIT" --source-repo "$GITHUB_REPOSITORY"
           ls -la dist
 
-      # Never the repo's "latest" release: that stays the full one.
+      # A prerelease, never the newest or "latest" one of the repo: see the top of this file.
       - name: Publish GitHub release (draft first, then atomic)
         if: needs.resolve.outputs.publish == 'true'
         run: |
           set -euxo pipefail
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --latest=false --title "audio.cpp slim $TAG" \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --prerelease --latest=false --title "audio.cpp slim $TAG" \
             --notes "audiocpp_server ${UT} on the ggml libraries of [llama.cpp ${LT}](https://github.com/${LLAMA_REPO}/releases/tag/${LT}). Built from the source of [${FULL}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${FULL}) plus the adapter to that ggml; both source archives are attached." dist/*
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate -q '.artifacts[].id' \
             | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --silent || true; done
 

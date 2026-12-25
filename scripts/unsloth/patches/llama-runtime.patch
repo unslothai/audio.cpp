@@ -105,10 +105,10 @@ index b0ed0504..f47a48c2 100644
          COMMAND $<TARGET_FILE:audiocpp_espeak_pack> "${_espeak_build}/espeak-ng-data" "${_espeak_package}"
 diff --git a/include/engine/framework/core/llama_ggml_compat.h b/include/engine/framework/core/llama_ggml_compat.h
 new file mode 100644
-index 00000000..cbb5f40d
+index 00000000..4fd3a31b
 --- /dev/null
 +++ b/include/engine/framework/core/llama_ggml_compat.h
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,203 @@
 +// SPDX-License-Identifier: AGPL-3.0-only
 +// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 +//
@@ -261,8 +261,7 @@ index 00000000..cbb5f40d
 +    ggml_backend_region_callback compute;
 +    void * user_data;
 +};
-+inline bool ggml_backend_sched_set_regions(
-+    ggml_backend_sched_t, const ggml_backend_graph_region *, size_t count) { return count == 0; }
++bool ggml_backend_sched_set_regions(ggml_backend_sched_t, const ggml_backend_graph_region * regions, size_t count);
 +
 +// Looked up by name; llama.cpp's backends fuse on their own and do not export it.
 +enum ggml_backend_graph_fusion {
@@ -315,10 +314,10 @@ index 00000000..cbb5f40d
 +#endif
 diff --git a/src/framework/core/llama_ggml_compat.cpp b/src/framework/core/llama_ggml_compat.cpp
 new file mode 100644
-index 00000000..48dcda2a
+index 00000000..67d76454
 --- /dev/null
 +++ b/src/framework/core/llama_ggml_compat.cpp
-@@ -0,0 +1,449 @@
+@@ -0,0 +1,456 @@
 +// SPDX-License-Identifier: AGPL-3.0-only
 +// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 +
@@ -340,6 +339,7 @@ index 00000000..48dcda2a
 +
 +namespace {
 +
++// Unsloth Studio looks for "shared llama.cpp runtime" and starts such a model on the full package.
 +[[noreturn]] void missing(const char * what) {
 +    throw std::runtime_error(
 +        std::string("this model needs ") + what + ", which the shared llama.cpp runtime does not have");
@@ -516,6 +516,12 @@ index 00000000..48dcda2a
 +ggml_tensor * ggml_im2col_asym(
 +    ggml_context *, ggml_tensor *, ggml_tensor *, int, int, int, int, int, int, int, bool, ggml_type) {
 +    missing("VibeASR's INT8 kernels");
++}
++bool ggml_backend_sched_set_regions(ggml_backend_sched_t, const ggml_backend_graph_region *, size_t count) {
++    if (count != 0) {
++        missing("experts on another device than the rest of the model");
++    }
++    return true;
 +}
 +ggml_tensor * ggml_convrot_linear(ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *, ggml_tensor *, int) {
 +    missing("MiniMax-H3's rotated INT8 weights");
@@ -744,8 +750,8 @@ index 00000000..48dcda2a
 +    GgufFile file(stream);
 +    if (const char * type = foreign_type(file)) {
 +        throw std::runtime_error(
-+            std::string("This model file has weights in audio.cpp's own format ") + type +
-+            ", which Unsloth's shared runtime cannot read. Please use another version of the model, for example Q8_0" +
++            std::string("this model has weights in audio.cpp's own format ") + type +
++            ", which the shared llama.cpp runtime cannot read; the full audio.cpp package can" +
 +            (path != nullptr ? std::string(": ") + path : std::string()));
 +    }
 +    const auto read = [](void * user, void * output, uint64_t offset, size_t length) {
