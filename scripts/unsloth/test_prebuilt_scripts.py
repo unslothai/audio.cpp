@@ -315,6 +315,25 @@ class PrebuiltScriptsTest(unittest.TestCase):
             _quiet(drop_cufft.main, [str(src)])
         self.assertFalse(vb.WIN_HOST_IMPORTS.match("cufft64_12.dll"))
 
+    def test_fix_cuda_graph_update(self):
+        import fix_cuda_graph_update as fix
+        path = self.tmp / "graph-src" / fix.SOURCE
+        path.parent.mkdir(parents=True)
+        upstream = "// before\n" + "// between\n".join(old for old, _ in fix.EDITS) + "// after\n"
+        path.write_bytes(upstream.encode())
+        for _ in range(2):  # restamping is a no-op
+            self.assertEqual(_quiet(fix.main, [str(self.tmp / "graph-src")])[0], 0)
+            self.assertEqual(path.read_bytes().decode(),
+                             "// before\n" + "// between\n".join(new for _, new in fix.EDITS) + "// after\n")
+        # Upstream moved: refuse, and leave the file as it was.
+        for old, _ in fix.EDITS:
+            moved = upstream.replace(old, "// moved\n").encode()
+            path.write_bytes(moved)
+            with self.assertRaises(SystemExit) as cm:
+                _quiet(fix.main, [str(self.tmp / "graph-src")])
+            self.assertIn("review it", str(cm.exception))
+            self.assertEqual(path.read_bytes(), moved)
+
     def test_aggregate_refuses_foreign_tag(self):
         self.assertEqual(self.package(), 0)
         with self.assertRaises(SystemExit):
