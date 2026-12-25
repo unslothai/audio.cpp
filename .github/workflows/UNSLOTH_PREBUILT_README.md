@@ -189,8 +189,9 @@ Each release also carries `audio-cpp-prebuilt-manifest.json`,
   `espeak-ng/COPYING` (GPL-3.0-or-later), the build patch and recipe the build
   used, `espeak-ng/SOURCE.txt` (eSpeak-ng version, **commit**, tarball URL +
   sha256, the release asset `espeak-ng-source-<tag>.tar.gz` holding the exact
-  tarball, and a written source offer), and the notices
-  of ggml, sentencepiece, cJSON, libyaml and cpp-httplib.
+  tarball, and a written source offer), the notices
+  of ggml, sentencepiece, cJSON, libyaml and cpp-httplib, and on Linux
+  `libgomp/` (the package's `copyright`, and `SOURCE.txt` with its exact version).
 - **Licensing:** because eSpeak-ng is statically linked, the phonemizer-enabled
   `audiocpp_server` in these bundles is a combined work distributed under
   **GPL-3.0-or-later**, even though audio.cpp itself is Apache-2.0.
@@ -325,8 +326,9 @@ runner that built it:
    runtime or NCCL library inside.
 2. **Closure**: Linux: every NEEDED of every ELF resolves (`ldd`) except
    `libcuda.so.1` and, for the lean CUDA bundles, that line's cudart / cuBLAS /
-   cuBLASLt; nothing NEEDs `libnccl` or `libcufft`; newest `GLIBC_` symbol <= 2.35;
-   no dynamic libstdc++. macOS: every non-system dylib reference resolves
+   cuBLASLt; every NEEDED outside glibc and the GPU driver stack is in the
+   bundle, whatever the runner has installed; nothing NEEDs `libnccl` or
+   `libcufft`; newest `GLIBC_` symbol <= 2.35; no dynamic libstdc++. macOS: every non-system dylib reference resolves
    inside the bundle. Windows: every imported DLL is in the bundle, in
    System32, or host-provided (`nvcuda`, the CUDA runtime DLLs, `vulkan-1`).
 3. **Run**: `--help` exits 0; `--version` lists the expected backends.

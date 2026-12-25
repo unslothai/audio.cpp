@@ -229,6 +229,18 @@ class PrebuiltScriptsTest(unittest.TestCase):
                 self.assertRaises(SystemExit):
             pb.curate("linux", self.bin, Path(tempfile.mkdtemp(dir=self.tmp)))
 
+    @unittest.skipUnless(Path("/usr/share/doc/libgomp1/copyright").is_file(), "needs the libgomp1 package")
+    def test_libgomp_source_names_the_exact_version(self):
+        # dpkg-query prints one line per installed architecture (amd64 + i386).
+        line = "gcc-16 16-20260315-1ubuntu1~22~ppa1\n"
+        with unittest.mock.patch.object(pb, "_run", return_value=line * 2):
+            pb.write_libgomp_license(self.tmp / "gomp")
+        text = (self.tmp / "gomp/SOURCE.txt").read_text()
+        self.assertIn("version:        16-20260315-1ubuntu1~22~ppa1\n", text)
+        self.assertIn("/ubuntu/test/+packages?field.name_filter=gcc-16\n", text)
+        self.assertIn("/ubuntu/+source/gcc-16/16-20260315-1ubuntu1~22~ppa1\n", text)
+        self.assertTrue((self.tmp / "gomp/copyright").is_file())
+
     @unittest.skipUnless(shutil.which("gcc"), "needs a compiler")
     def test_validator_refuses_a_missing_libgomp(self):
         root = self.tmp / "omp"

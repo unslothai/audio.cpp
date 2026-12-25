@@ -13,8 +13,10 @@ Checks, in order (any failure exits 1):
                 except libcuda.so.1 and, for --lean-cuda N, the line-N cudart /
                 cuBLAS / cuBLASLt the host supplies; nothing NEEDs
                 libnccl or libcufft; newest GLIBC_ symbol <= --max-glibc; no dynamic
-                libstdc++; libgomp.so.1 only from the bundle. macOS: every non-system dylib reference resolves in
-                the bundle. Windows: every imported DLL is in the bundle, in
+                libstdc++; anything outside glibc and the GPU driver stack
+                (libgomp.so.1) comes from the bundle, not the runner.
+                macOS: every non-system dylib reference resolves in the
+                bundle. Windows: every imported DLL is in the bundle, in
                 System32, or on the CUDA allowlist; the MSVC runtime only in the bundle.
   3. run        --help exits 0 and --version lists --expect-backends
                 (skipped with --no-run, e.g. a CUDA build on a GPU-less runner).
@@ -57,6 +59,8 @@ MOONSHINE = {"file": "Moonshine-Streaming-GGUF/moonshine-streaming-tiny-q8_0.ggu
 SMOKE_TEXT = "Hello from Unsloth. The quick brown fox jumps over the lazy dog."
 FORBIDDEN_IN_BUNDLE = re.compile(
     r"^(lib)?(cudart|cublas|cublasLt|cufft|nccl|nvrtc|nvJitLink)(64)?([._-].*)?\.(so(\.\d+)*|dll|dylib)$", re.I)
+# On every Linux host: glibc. The Vulkan loader comes with any Vulkan driver (mesa depends on it).
+LINUX_HOST_LIBS = re.compile(r"^(ld-linux[\w-]*|libc|libm|libdl|librt|libpthread|libvulkan)\.so\.\d+$")
 # Host-provided on Windows: the NVIDIA driver (nvcuda), the cudart companion zip
 # or torch (CUDA runtime), and any GPU driver (the Vulkan loader).
 WIN_HOST_IMPORTS = re.compile(
@@ -174,9 +178,11 @@ def closure_linux(root: Path, lean_cuda: int | None, max_glibc: str | None, lib_
                 continue
             fail(f"{rel}: {lib} does not resolve")
     print("NEEDED (union): " + ", ".join(sorted(needed_all)))
-    if "libgomp.so.1" in needed_all:  # the runner has its own copy, which would hide a gap
-        present = (root / "libgomp.so.1").is_file()
-        (ok if present else fail)(f"libgomp.so.1 {'is' if present else 'is NOT'} in the bundle")
+    # ldd alone passes on whatever the runner happens to have installed.
+    outside = sorted(n for n in needed_all if not (root / n).is_file() and not LINUX_HOST_LIBS.match(n)
+                     and not any(a.match(n) for a in allowed))
+    (fail if outside else ok)(f"not in the bundle, and a plain Ubuntu lacks it: {', '.join(outside)}" if outside
+                              else "every NEEDED is in the bundle, glibc or the GPU driver stack")
     cufft = sorted(n for n in needed_all if n.startswith("libcufft"))
     (fail if cufft else ok)(f"nothing NEEDs libcufft{': ' + ', '.join(cufft) if cufft else ''}")
     nccl = sorted(n for n in needed_all if n.startswith("libnccl"))

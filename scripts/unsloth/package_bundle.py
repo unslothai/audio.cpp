@@ -285,7 +285,9 @@ def write_libgomp_license(dest: Path) -> None:
     copyright_file = Path("/usr/share/doc/libgomp1/copyright")
     if not copyright_file.is_file():
         die(f"{copyright_file} missing: cannot ship {LIBGOMP} without its license")
-    source, version = _run(["dpkg-query", "-W", "-f=${source:Package} ${source:Version}", "libgomp1"]).split()
+    # One line per installed architecture, all of the same version.
+    query = _run(["dpkg-query", "-W", "-f=${source:Package} ${source:Version}\n", "libgomp1"])
+    source, version = query.splitlines()[0].split()
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy2(copyright_file, dest / "copyright", follow_symlinks=True)
     (dest / "SOURCE.txt").write_text(
@@ -293,8 +295,11 @@ def write_libgomp_license(dest: Path) -> None:
         "\n"
         f"source package: {source}\n"
         f"version:        {version}\n"
-        f"source:         https://launchpad.net/ubuntu/+source/{source} or, for a version ending in ~ppa or\n"
-        "                ~22.04, https://launchpad.net/~ubuntu-toolchain-r/+archive/ubuntu/test/+packages\n"
+        "source:         the toolchain PPA the build takes its compiler from,\n"
+        "                https://launchpad.net/~ubuntu-toolchain-r/+archive/ubuntu/test/+packages"
+        f"?field.name_filter={source}\n"
+        "                or, when that version is not listed there, Ubuntu itself,\n"
+        f"                https://launchpad.net/ubuntu/+source/{source}/{version}\n"
         "upstream:       https://gcc.gnu.org (directory libgomp)\n", encoding="utf-8")
 
 
