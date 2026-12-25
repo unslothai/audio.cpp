@@ -23,6 +23,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import fix_cuda_graph_update  # noqa: E402
 import package_bundle as pb  # noqa: E402
 import validate_bundle as vb  # noqa: E402
 
@@ -46,6 +47,17 @@ def write_cufft_fixture(src: Path) -> Path:
     graph.parent.mkdir(parents=True, exist_ok=True)
     graph.write_text(2 * '#else\n    throw std::runtime_error("CUDA ISTFT runtime was not built");\n')
     return graph
+
+
+def write_cuda_graph_fixture(src: Path) -> Path:
+    path = src / fix_cuda_graph_update.SOURCE
+    path.parent.mkdir(parents=True)
+    path.write_bytes(_cuda_graph_source(0).encode())
+    return path
+
+
+def _cuda_graph_source(side: int) -> str:
+    return "// before\n" + "// between\n".join(edit[side] for edit in fix_cuda_graph_update.EDITS) + "// after\n"
 
 
 def _quiet(fn, *a):
@@ -315,6 +327,20 @@ class PrebuiltScriptsTest(unittest.TestCase):
             _quiet(drop_cufft.main, [str(src)])
         self.assertFalse(vb.WIN_HOST_IMPORTS.match("cufft64_12.dll"))
 
+    def test_fix_cuda_graph_update(self):
+        fix, src = fix_cuda_graph_update, self.tmp / "graph-src"
+        path = write_cuda_graph_fixture(src)
+        for _ in range(2):
+            self.assertEqual(_quiet(fix.main, [str(src)])[0], 0)
+            self.assertEqual(path.read_bytes().decode(), _cuda_graph_source(1))
+        for old, _ in fix.EDITS:
+            moved = _cuda_graph_source(0).replace(old, "// moved\n").encode()
+            path.write_bytes(moved)
+            with self.assertRaises(SystemExit) as cm:
+                _quiet(fix.main, [str(src)])
+            self.assertIn("review it", str(cm.exception))
+            self.assertEqual(path.read_bytes(), moved)
+
     def test_aggregate_refuses_foreign_tag(self):
         self.assertEqual(self.package(), 0)
         with self.assertRaises(SystemExit):
@@ -407,6 +433,7 @@ class PrebuiltScriptsTest(unittest.TestCase):
         (cm / "CMakeLists.txt").write_text(
             'set(AUDIOCPP_GIT_SHA "unknown")\nset(AUDIOCPP_GIT_DATE "unknown")\nif (GIT_FOUND)\nendif()\n')
         write_cufft_fixture(cm)
+        write_cuda_graph_fixture(cm)
         patch = cm / patch_dir / "espeak_patch.cmake" if patch_dir else None
         if patch:
             patch.parent.mkdir(parents=True)
@@ -427,11 +454,18 @@ class PrebuiltScriptsTest(unittest.TestCase):
                 self.assertNotIn("cufft", text.lower())
                 graph = (cm / "src/framework/audio/istft_graph.cpp").read_text()
                 self.assertEqual(graph.count("cuFFT is not supported"), 2)
+                cuda = cm / fix_cuda_graph_update.SOURCE
+                self.assertEqual(cuda.read_bytes().decode(), _cuda_graph_source(1))
                 stamped_patch = patch.read_text()
                 self.assertIn("# upstream behavior stays", stamped_patch)
                 self.assertNotIn("# obsolete", stamped_patch)
                 self.assertIn("#include <io.h>", stamped_patch)
                 self.assertEqual(stamped_patch.count("# BEGIN UNSLOTH_WINDOWS_COMPAT"), 1)
+        shutil.rmtree(cm / "external")
+        r = subprocess.run(["bash", str(HERE / "stamp_source.sh"), str(cm), COMMIT, "2026-09-24"],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("fix_cuda_graph_update", r.stderr)
         _, _, r = self._stamp_tree("stamp-none", None)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("could not find espeak_patch.cmake", r.stderr)

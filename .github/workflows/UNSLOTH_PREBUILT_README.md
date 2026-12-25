@@ -246,6 +246,13 @@ Windows x64 CUDA bundles use `GGML_BACKEND_DL` (kernels once, in `ggml-cuda.dll`
 and get the runtime DLLs from the separate `-cudart-` zip, which Studio skips
 when the running torch already ships that CUDA line.
 
+### CUDA graphs on Hopper and datacenter Blackwell
+
+`scripts/unsloth/fix_cuda_graph_update.py` (run by `stamp_source.sh`) makes a
+captured CUDA graph anew there instead of updating it. cuBLAS uses kernels with
+thread block clusters on these cards, and `cudaGraphExecUpdate` can report success
+for such a graph although its next launch never ends. RTX cards are unchanged.
+
 ### Windows ARM64
 
 Both ARM64 legs run natively on `windows-11-arm`, allowing static eSpeak's data
