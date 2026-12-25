@@ -294,8 +294,13 @@ class PrebuiltScriptsTest(unittest.TestCase):
                 (llama / missing).unlink()
             root = Path(tempfile.mkdtemp(dir=self.tmp))
             vb.failures.clear()
-            _, out = _quiet(vb.wire_ggml, vb.unpack(bundle, root), llama)
+            here = vb.unpack(bundle, root)
+            (llama / "libggml-cpp.so").write_bytes(b"\x7fELF but broken: not ours to judge")
+            added, out = _quiet(vb.wire_ggml, here, llama)
             self.assertEqual(len(vb.failures), failures, out)
+            _, out = _quiet(vb.closure_linux, here, None, None, [], added)
+            self.assertNotIn("libggml-cpp.so", out)
+            self.assertEqual(len(vb.failures), 2 * failures, out)  # the server's closure misses it as well
         vb.failures.clear()
 
     def test_cudart_zip_and_aggregate(self):

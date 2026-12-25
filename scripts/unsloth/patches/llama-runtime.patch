@@ -89,15 +89,16 @@ index 1d30fb6a..f3213aa7 100644
  namespace {
  
 diff --git a/cmake/espeak_static.cmake b/cmake/espeak_static.cmake
-index b0ed0504..11ddc310 100644
+index b0ed0504..f47a48c2 100644
 --- a/cmake/espeak_static.cmake
 +++ b/cmake/espeak_static.cmake
-@@ -77,6 +77,9 @@ else()
+@@ -77,6 +77,10 @@ else()
      add_executable(audiocpp_espeak_pack tools/espeak_data_pack.cpp src/framework/text/espeak_data.cpp)
      target_include_directories(audiocpp_espeak_pack PRIVATE "${PROJECT_SOURCE_DIR}/include")
      target_link_libraries(audiocpp_espeak_pack PRIVATE ggml-base)
 +    if (AUDIOCPP_LLAMA_RUNTIME)
 +        target_sources(audiocpp_espeak_pack PRIVATE src/framework/core/llama_ggml_compat.cpp)
++        target_link_libraries(audiocpp_espeak_pack PRIVATE ggml)
 +    endif()
      set(_espeak_package "${_espeak_root}/espeak-ng-data.bin")
      add_custom_command(OUTPUT "${_espeak_package}"
