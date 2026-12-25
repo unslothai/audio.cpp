@@ -183,8 +183,8 @@ Each release also carries `audio-cpp-prebuilt-manifest.json`,
   `libssl`.
 - Never `-march=native`: a runner with AVX-512 would ship a binary that faults
   on older CPUs. Linux links libstdc++/libgcc statically and keeps a glibc 2.35
-  floor (checked); it still needs the host's `libgomp.so.1` (OpenMP, symbol
-  versions up to `GOMP_4.0`).
+  floor (checked). `libgomp.so.1` (OpenMP) is in the bundle beside the server,
+  because a plain Ubuntu has it only once a compiler is installed.
 - `LICENSE` (audio.cpp, Apache-2.0), `COPYING-NOTICE.txt`, and `licenses/`:
   `espeak-ng/COPYING` (GPL-3.0-or-later), the build patch and recipe the build
   used, `espeak-ng/SOURCE.txt` (eSpeak-ng version, **commit**, tarball URL +
@@ -217,7 +217,7 @@ Like unslothai/llama.cpp's Linux CUDA bundles, `ubuntu-x64-cuda12` /
 `nvidia-*` wheels on the loader path. NCCL is off (`GGML_CUDA_NCCL=OFF`); the
 earlier Etherll bundle NEEDed `libnccl.so.2` and could not start without torch.
 NEEDED of `audiocpp_server`: `libcudart.so.<N>`, `libcublas.so.<N>`,
-`libcuda.so.1` (driver), `libgomp.so.1`, libc. Packaging
+`libcuda.so.1` (driver), `libgomp.so.1` (in the bundle), libc. Packaging
 refuses to ship any `libcudart*`, `libcublas*`, `libcufft*`, `libnccl*`,
 `libnvrtc*` or `libnvJitLink*`, and the build fails if anything NEEDs NCCL.
 

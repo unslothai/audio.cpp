@@ -208,6 +208,41 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self.assertTrue(pb.FORBIDDEN_IN_BUNDLE.match("cublas64_12.dll"))
         self.assertFalse(pb.FORBIDDEN_IN_BUNDLE.match("libggml-cuda.so"))
 
+    def test_libgomp_ships_with_its_license(self):
+        # A plain Ubuntu has no libgomp.so.1, so a bundle that needs it carries it.
+        host = shutil.copy2(shutil.which("true"), self.tmp / "libgomp.so.1.0.0")
+        real = pb._elf_needed
+
+        def license_stub(dest):
+            dest.mkdir(parents=True)
+            (dest / "copyright").write_text("GPL-3.0 with the GCC Runtime Library Exception")
+
+        needs = unittest.mock.patch.object(
+            pb, "_elf_needed", lambda path: ["libgomp.so.1"] if path.name == "audiocpp_server" else real(path))
+        with needs, unittest.mock.patch.object(pb, "_host_library", return_value=Path(host)), \
+                unittest.mock.patch.object(pb, "write_libgomp_license", license_stub):
+            self.assertEqual(self.package(), 0)
+        with tarfile.open(self.dist / f"audio-{TAG}-bin-ubuntu-x64-cpu.tar.gz") as t:
+            self.assertTrue(t.getmember("libgomp.so.1").isfile())
+            self.assertIn("licenses/libgomp/copyright", t.getnames())
+        with needs, unittest.mock.patch.object(pb, "_host_library", return_value=None), \
+                self.assertRaises(SystemExit):
+            pb.curate("linux", self.bin, Path(tempfile.mkdtemp(dir=self.tmp)))
+
+    @unittest.skipUnless(shutil.which("gcc"), "needs a compiler")
+    def test_validator_refuses_a_missing_libgomp(self):
+        root = self.tmp / "omp"
+        root.mkdir()
+        (self.tmp / "omp.c").write_text("#include <omp.h>\nint main(void){return omp_get_max_threads() < 1;}\n")
+        subprocess.run(["gcc", "-fopenmp", str(self.tmp / "omp.c"), "-o", str(root / "audiocpp_server")], check=True)
+        for present, expected in ((False, 1), (True, 0)):
+            if present:
+                shutil.copy2(pb._host_library(pb.LIBGOMP), root / pb.LIBGOMP)
+            vb.failures.clear()
+            _, out = _quiet(vb.closure_linux, root, None, None, [])
+            self.assertEqual(len(vb.failures), expected, out)
+        vb.failures.clear()
+
     def test_cudart_zip_and_aggregate(self):
         self.assertEqual(self.package(), 0)
         rt = self.tmp / "cudart"

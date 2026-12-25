@@ -13,7 +13,7 @@ Checks, in order (any failure exits 1):
                 except libcuda.so.1 and, for --lean-cuda N, the line-N cudart /
                 cuBLAS / cuBLASLt the host supplies; nothing NEEDs
                 libnccl or libcufft; newest GLIBC_ symbol <= --max-glibc; no dynamic
-                libstdc++. macOS: every non-system dylib reference resolves in
+                libstdc++; libgomp.so.1 only from the bundle. macOS: every non-system dylib reference resolves in
                 the bundle. Windows: every imported DLL is in the bundle, in
                 System32, or on the CUDA allowlist; the MSVC runtime only in the bundle.
   3. run        --help exits 0 and --version lists --expect-backends
@@ -174,6 +174,9 @@ def closure_linux(root: Path, lean_cuda: int | None, max_glibc: str | None, lib_
                 continue
             fail(f"{rel}: {lib} does not resolve")
     print("NEEDED (union): " + ", ".join(sorted(needed_all)))
+    if "libgomp.so.1" in needed_all:  # the runner has its own copy, which would hide a gap
+        present = (root / "libgomp.so.1").is_file()
+        (ok if present else fail)(f"libgomp.so.1 {'is' if present else 'is NOT'} in the bundle")
     cufft = sorted(n for n in needed_all if n.startswith("libcufft"))
     (fail if cufft else ok)(f"nothing NEEDs libcufft{': ' + ', '.join(cufft) if cufft else ''}")
     nccl = sorted(n for n in needed_all if n.startswith("libnccl"))
