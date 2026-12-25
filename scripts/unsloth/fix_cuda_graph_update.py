@@ -3,11 +3,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """Never update a captured CUDA graph on Hopper and datacenter Blackwell in an upstream audio.cpp source tree.
 
-There cuBLAS runs matrix products in kernels with thread block clusters. When ggml captures a graph again,
-cudaGraphExecUpdate can report success for such a graph although the next launch never ends: on a B200 an
-ACE-Step song of 30 seconds hung after songs of 20 seconds. Making the graph anew instead is what ggml
-already does whenever the driver refuses an update. ggml-org/llama.cpp#31284 covers a part of it (changed cluster dims).
-Fails when upstream's lines moved, rather than shipping a build without the fix.
+cudaGraphExecUpdate can report success there although the next launch never ends, also with unchanged cluster dims,
+which ggml-org/llama.cpp#31284 does not cover. Fails when upstream's lines moved, rather than shipping a build
+without the fix.
 
 usage: fix_cuda_graph_update.py <src_dir>
 """
@@ -18,7 +16,6 @@ from pathlib import Path
 
 SOURCE = Path("external/ggml/src/ggml-cuda/ggml-cuda.cu")
 EDITS = (
-    # A graph made a moment ago needs no update.
     ("""            CUDA_CHECK(cudaGraphInstantiate(&graph->instance, graph->graph, NULL, NULL, 0));
         }
         if (cuda_graph_update_required) { // Update graph executable
