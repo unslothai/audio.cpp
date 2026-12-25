@@ -314,10 +314,10 @@ index 00000000..4fd3a31b
 +#endif
 diff --git a/src/framework/core/llama_ggml_compat.cpp b/src/framework/core/llama_ggml_compat.cpp
 new file mode 100644
-index 00000000..67d76454
+index 00000000..448f0620
 --- /dev/null
 +++ b/src/framework/core/llama_ggml_compat.cpp
-@@ -0,0 +1,456 @@
+@@ -0,0 +1,460 @@
 +// SPDX-License-Identifier: AGPL-3.0-only
 +// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 +
@@ -411,9 +411,13 @@ index 00000000..67d76454
 +}
 +
 +ggml_tensor * ggml_snake_1d(ggml_context * ctx, ggml_tensor * a, ggml_tensor * alpha) {
-+    // x + sin(alpha x)^2 / alpha, in the order llama.cpp's CUDA backend fuses into one kernel.
-+    ggml_tensor * inverse = ggml_div(ctx, ggml_fill(ctx, alpha, 1.0F), alpha);
-+    return ggml_add(ctx, a, ggml_mul(ctx, ggml_sqr(ctx, ggml_sin(ctx, ggml_mul(ctx, a, alpha))), inverse));
++    // x + sin(alpha x)^2 / alpha, in the order llama.cpp's backends fuse into one kernel.
++    ggml_tensor * squared = ggml_sqr(ctx, ggml_sin(ctx, ggml_mul(ctx, a, alpha)));
++#ifdef __APPLE__  // Metal wants the five operations right after each other, and takes the division
++    return ggml_add(ctx, a, ggml_div(ctx, squared, alpha));
++#else
++    return ggml_add(ctx, a, ggml_mul(ctx, squared, ggml_div(ctx, ggml_fill(ctx, alpha, 1.0F), alpha)));
++#endif
 +}
 +
 +ggml_tensor * ggml_mul_mat_pack4(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b) {
