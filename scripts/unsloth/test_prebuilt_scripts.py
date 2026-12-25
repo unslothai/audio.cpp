@@ -254,6 +254,51 @@ class PrebuiltScriptsTest(unittest.TestCase):
             self.assertEqual(len(vb.failures), expected, out)
         vb.failures.clear()
 
+    @unittest.skipUnless(shutil.which("gcc"), "needs a compiler")
+    def test_slim_bundle_names_its_llama_package(self):
+        llama, tree = self.tmp / "llama", "678ce19d17afffbb20abce2c5fe042a8cb8c6987"
+        llama.mkdir()
+
+        def lib(name, soname, *links):
+            (self.tmp / "l.c").write_text(f"int {name}(void) {{ return 1; }}\n")
+            subprocess.run(["gcc", "-shared", "-fPIC", "-Wl,--no-as-needed", f"-Wl,-soname,{soname}", str(self.tmp / "l.c"),
+                            "-o", str(llama / soname), *map(str, links)], check=True)
+
+        lib("omp", "libomp.so.5")
+        lib("base", "libggml-base.so.2", llama / "libomp.so.5")
+        lib("ggml", "libggml.so.2", llama / "libggml-base.so.2")
+        lib("cuda", "libggml-cuda.so", llama / "libggml-base.so.2")
+        (llama / "libggml-base.so").symlink_to("libggml-base.so.2")
+        (self.tmp / "m.c").write_text("int main(void) { return 0; }\n")
+        subprocess.run(["gcc", "-Wl,--no-as-needed", str(self.tmp / "m.c"), "-o", str(self.bin / "audiocpp_server"),
+                        str(llama / "libggml.so.2"), str(llama / "libggml-base.so.2")], check=True)
+        # What a build that compiled ggml only to link against leaves behind must not ship.
+        shutil.copy2(llama / "libggml-base.so.2", self.bin)
+        (self.tmp / "ggml").mkdir()
+        (self.tmp / "ggml/CMakeLists.txt").write_text(
+            "set(GGML_VERSION_MAJOR 2)\nset(GGML_VERSION_MINOR 1)\nset(GGML_VERSION_PATCH 0)\n")
+        extra = ["--llama-dir", str(llama), "--llama-ggml-dir", str(self.tmp / "ggml"),
+                 "--llama-tag", "b14000-mix-4a00bd3", "--llama-ggml-tree", tree]
+        with self.assertRaises(SystemExit):
+            self.package("slim", extra=extra[:-2])
+        self.assertEqual(self.package("slim", extra=extra), 0)
+        bundle = self.dist / f"audio-{TAG}-bin-ubuntu-x64-slim.tar.gz"
+        with tarfile.open(bundle) as t:
+            self.assertFalse([n for n in t.getnames() if "ggml" in n or "omp" in n])
+        _quiet(pb.main, ["--emit-manifest", "--dist", str(self.dist), "--tag", TAG, "--upstream-tag", UT, "--commit", COMMIT])
+        entry = json.loads((self.dist / pb.MANIFEST_NAME).read_text())["artifacts"][0]
+        self.assertEqual((entry["install_kind"], entry["backend"], entry["requires_ggml_tree"]), ("slim", "slim", tree))
+        self.assertEqual((entry["requires_ggml_version"], entry["requires_ggml_commit"]), ("2.1.0", "4a00bd3"))
+        self.assertEqual(entry["requires_ggml_sonames"], ["libggml-base.so.2", "libggml.so.2", "libomp.so.5"])
+        for missing, failures in ((None, 0), ("libomp.so.5", 1)):
+            if missing:
+                (llama / missing).unlink()
+            root = Path(tempfile.mkdtemp(dir=self.tmp))
+            vb.failures.clear()
+            _, out = _quiet(vb.wire_ggml, vb.unpack(bundle, root), llama)
+            self.assertEqual(len(vb.failures), failures, out)
+        vb.failures.clear()
+
     def test_cudart_zip_and_aggregate(self):
         self.assertEqual(self.package(), 0)
         rt = self.tmp / "cudart"

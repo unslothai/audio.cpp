@@ -6,13 +6,17 @@
 # macOS. The CI jobs call exactly this script, so a local run reproduces them.
 #
 # usage: build_unix.sh <src_dir> <build_dir> <flavour>
-#   flavour: cpu | cpu-portable | vulkan | cuda | metal
+#   flavour: cpu | cpu-portable | vulkan | cuda | metal | slim
+#     slim: no ggml of its own; runs on the ggml files of one llama.cpp package, every accelerator included
 # env:
 #   AUDIOCPP_VERSION    version string compiled into --version (required)
 #   CUDA_ARCHS          CMAKE_CUDA_ARCHITECTURES for flavour=cuda (required there)
 #   JOBS                parallel build jobs (default: all cores)
 #   MACOS_METAL         ON|OFF for flavour=metal (default ON; the Intel slice sets OFF)
 #   MACOS_DEPLOYMENT    CMAKE_OSX_DEPLOYMENT_TARGET (default 13.3)
+#   LLAMA_GGML_DIR      flavour=slim: ggml/ of the llama.cpp package's source archive (required there)
+#   LLAMA_RUNTIME_DIR   flavour=slim, Linux: the unpacked package, to link its libraries (else ggml is built to link)
+#   LLAMA_GGML_COMMIT   flavour=slim: what ggml_commit() of that package returns; the server refuses any other
 #   EXTRA_CMAKE_ARGS    appended verbatim (word-split)
 #
 # Every flavour links eSpeak-ng statically (GPL-3.0-or-later; data beside the
@@ -86,6 +90,18 @@ case "$FLAVOUR" in
            "-DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCHS}")
     if [ -n "${CUDAHOSTCXX:-}" ]; then args+=("-DCMAKE_CUDA_HOST_COMPILER=${CUDAHOSTCXX}"); fi
     ;;
+  slim)
+    args+=(-DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_VULKAN=OFF -DENGINE_ENABLE_METAL=OFF -DAUDIOCPP_LLAMA_RUNTIME=ON
+           "-DAUDIOCPP_GGML_SOURCE_DIR=${LLAMA_GGML_DIR:?}" "-DAUDIOCPP_LLAMA_RUNTIME_DIR=${LLAMA_RUNTIME_DIR:-}"
+           "-DAUDIOCPP_LLAMA_GGML_COMMIT=${LLAMA_GGML_COMMIT:-}"
+           -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF)
+    # The eSpeak data packer runs during the build and needs ggml too.
+    if [ -n "${LLAMA_RUNTIME_DIR:-}" ]; then export LD_LIBRARY_PATH="${LLAMA_RUNTIME_DIR}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi
+    if [ "$OS" = Darwin ]; then
+      args+=(-DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF "-DCMAKE_INSTALL_RPATH=@loader_path"
+             "-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOS_DEPLOYMENT:-13.3}")
+    fi
+    ;;
   metal)
     [ "$OS" = Darwin ] || { echo "metal flavour is macOS only" >&2; exit 1; }
     metal="${MACOS_METAL:-ON}"
@@ -97,7 +113,7 @@ case "$FLAVOUR" in
            "-DCMAKE_INSTALL_RPATH=@loader_path" -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON)
     ;;
   *)
-    echo "unknown flavour '$FLAVOUR' (cpu|cpu-portable|vulkan|cuda|metal)" >&2; exit 1 ;;
+    echo "unknown flavour '$FLAVOUR' (cpu|cpu-portable|vulkan|cuda|metal|slim)" >&2; exit 1 ;;
 esac
 
 # shellcheck disable=SC2206

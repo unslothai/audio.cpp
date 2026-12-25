@@ -1,0 +1,361 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+name: Unsloth audio.cpp prebuilt (slim, on llama.cpp's ggml)
+
+# One audiocpp_server per OS and CPU architecture, without ggml: it runs on the ggml libraries of one
+# unslothai/llama.cpp release, whatever its accelerator. Same pairing as whisper.cpp's slim bundles: the manifest names
+# the release (requires_llama_tag) and its ggml tree (requires_ggml_tree); the tree decides.
+#
+#   resolve   newest full release of this repo (its stamped source) + newest llama.cpp release. Nothing to do when a
+#             published <upstream>-slim.<N> already has that source and that ggml tree; else the next N.
+#   build     compile against that release's ggml, sign (Windows), test on its CPU package.
+#   assemble  coverage gate, manifest, checksums, publish as draft, then undraft.
+#
+# The full packages (unsloth-prebuilt.yml) stay as they are; a platform where slim is slower keeps them.
+
+on:
+  # After the full release's slot, for a wake-up that never arrived.
+  schedule:
+    - cron: '11 2 * * *'
+  # unslothai/llama.cpp, after it publishes. Only a wake-up: nothing is read from the payload.
+  repository_dispatch:
+    types: [llama-published]
+  workflow_dispatch:
+    inputs:
+      full_tag:
+        description: 'Full release of this repo whose source to build (blank = newest)'
+        default: ''
+        required: false
+        type: string
+      llama_tag:
+        description: 'unslothai/llama.cpp release to pair with (blank = newest)'
+        default: ''
+        required: false
+        type: string
+      publish:
+        description: 'Publish a release (off = build and test, artifacts only)'
+        default: false
+        required: false
+        type: boolean
+
+permissions:
+  contents: read
+
+# A newer llama.cpp release makes a running automatic build useless. A build by hand is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'auto' }}
+  cancel-in-progress: true
+
+env:
+  LLAMA_REPO: unslothai/llama.cpp
+  SMOKE_MODELS_KEY: 'audiocpp-smoke-models-83c5d96c03023ff5a7712570d057ce26c8769f98-v1'
+  PYTHONUNBUFFERED: '1'
+
+jobs:
+  resolve:
+    name: Resolve source + llama.cpp pairing
+    runs-on: ubuntu-22.04-arm
+    outputs:
+      build: ${{ steps.r.outputs.build }}
+      publish: ${{ steps.r.outputs.publish }}
+      tag: ${{ steps.r.outputs.tag }}
+      full_tag: ${{ steps.r.outputs.full_tag }}
+      upstream_tag: ${{ steps.r.outputs.upstream_tag }}
+      commit: ${{ steps.r.outputs.commit }}
+      espeak_commit: ${{ steps.r.outputs.espeak_commit }}
+      llama_tag: ${{ steps.r.outputs.llama_tag }}
+      ggml_tree: ${{ steps.r.outputs.ggml_tree }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FULL: ${{ inputs.full_tag }}
+      LT: ${{ inputs.llama_tag }}
+      AUTO: ${{ github.event_name != 'workflow_dispatch' }}
+      IN_PUBLISH: ${{ inputs.publish }}
+    steps:
+      - name: Checkout build tooling (this repo)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with: { path: tooling, persist-credentials: false }
+
+      - name: Resolve
+        id: r
+        run: |
+          set -euo pipefail
+          SAFE='^[A-Za-z0-9._-]+$'
+          releases() { gh api --paginate "repos/$1/releases?per_page=100" --jq '.[] | select(.draft==false) | [.published_at, .tag_name] | @tsv' | sort -r | cut -f2; }
+          releases "$GITHUB_REPOSITORY" > ours.txt
+          [ -n "$FULL" ] || FULL="$(grep -m1 -E '^v[0-9].*-unsloth\.[0-9]+$' ours.txt || true)"
+          [ -n "$LT" ] || LT="$(releases "$LLAMA_REPO" | head -n 1)"
+          for t in "$FULL" "$LT"; do printf '%s' "$t" | grep -qE "$SAFE" || { echo "refusing tag '$t'" >&2; exit 1; }; done
+          gh release download "$FULL" --pattern audio-cpp-prebuilt-manifest.json --repo "$GITHUB_REPOSITORY"
+          UT="$(jq -r .upstream_tag audio-cpp-prebuilt-manifest.json)"
+          COMMIT="$(jq -r .source_commit audio-cpp-prebuilt-manifest.json)"
+          ESPEAK="$(jq -r 'first(.artifacts[] | .espeak_ng.commit // empty)' audio-cpp-prebuilt-manifest.json)"
+          TREE="$(gh release download "$LT" --repo "$LLAMA_REPO" --pattern llama-prebuilt-manifest.json --output - | jq -r '.ggml_tree // empty')"
+          for h in "$COMMIT" "$ESPEAK" "$TREE"; do printf '%s' "$h" | grep -qE '^[0-9a-f]{40}$' || { echo "refusing: '$h' is not a commit or tree id ($FULL, $LT)" >&2; exit 1; }; done
+
+          # The newest slim release of this upstream version, and what it was built from.
+          LAST="$(grep -E "^$(sed 's/[.]/[.]/g' <<<"$UT")-slim\.[0-9]+$" ours.txt | sort -V | tail -n 1 || true)"
+          BUILD=true
+          if [ -n "$LAST" ] && [ "$AUTO" = true ]; then
+            HAVE="$(gh release download "$LAST" --repo "$GITHUB_REPOSITORY" --pattern audio-cpp-prebuilt-manifest.json --output - \
+              | jq -r 'first(.artifacts[] | select(.install_kind=="slim")) | .requires_ggml_tree + " " + (.full_release // "")')"
+            if [ "$HAVE" = "$TREE $FULL" ]; then echo "$LAST already runs on the ggml of $LT; nothing to do"; BUILD=false; fi
+          fi
+          N="${LAST##*-slim.}"; TAG="${UT}-slim.$(( ${N:-0} + 1 ))"
+          PUBLISH="$IN_PUBLISH"; [ "$AUTO" != true ] || PUBLISH=true
+          {
+            echo "build=$BUILD"; echo "publish=$PUBLISH"; echo "tag=$TAG"; echo "full_tag=$FULL"; echo "upstream_tag=$UT"
+            echo "commit=$COMMIT"; echo "espeak_commit=$ESPEAK"; echo "llama_tag=$LT"; echo "ggml_tree=$TREE"
+          } >> "$GITHUB_OUTPUT"
+          echo "$TAG: source of $FULL, ggml $TREE of $LT, build=$BUILD, publish=$PUBLISH" | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # The one source every platform builds and the release publishes: the full release's, plus the adapter.
+          [ "$BUILD" = true ] || exit 0
+          mkdir src
+          gh release download "$FULL" --repo "$GITHUB_REPOSITORY" --pattern "audio.cpp-source-${FULL}.tar.gz" --output - \
+            | tar -xz -C src --strip-components=1
+          [ "$(cat src/UNSLOTH_SOURCE_COMMIT)" = "$COMMIT" ] || { echo "the source of $FULL is not $COMMIT" >&2; exit 1; }
+          git init -q src
+          git -C src apply "$PWD/tooling/scripts/unsloth/patches/llama-runtime.patch"
+          tar -czf "audio.cpp-source-${TAG}.tar.gz" --exclude-vcs --transform "s,^src,audio.cpp-${TAG}," src
+
+      - name: Upload the source
+        if: steps.r.outputs.build == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        with:
+          name: audio-source-${{ steps.r.outputs.tag }}
+          path: audio.cpp-source-${{ steps.r.outputs.tag }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: ${{ matrix.os }}/${{ matrix.arch }}
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    environment: ${{ matrix.os == 'windows' && 'release-signing' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux,   arch: x64,   runner: ubuntu-22.04,     asset_os: ubuntu,  ext: tar.gz, min_os: glibc-2.35 }
+          - { os: linux,   arch: arm64, runner: ubuntu-22.04-arm, asset_os: ubuntu,  ext: tar.gz, min_os: glibc-2.35 }
+          - { os: windows, arch: x64,   runner: windows-2022,     asset_os: windows, ext: zip,    min_os: windows-10 }
+          - { os: windows, arch: arm64, runner: windows-11-arm,   asset_os: windows, ext: zip,    min_os: windows-11 }
+          - { os: macos,   arch: arm64, runner: macos-15,         asset_os: macos,   ext: tar.gz, min_os: macos-13.3 }
+          - { os: macos,   arch: x64,   runner: macos-15-intel,   asset_os: macos,   ext: tar.gz, min_os: macos-13.3 }
+    defaults:
+      run: { shell: bash }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.resolve.outputs.tag }}
+      FULL: ${{ needs.resolve.outputs.full_tag }}
+      LT: ${{ needs.resolve.outputs.llama_tag }}
+      ASSET: audio-${{ needs.resolve.outputs.tag }}-bin-${{ matrix.asset_os }}-${{ matrix.arch }}-slim.${{ matrix.ext }}
+    steps:
+      - name: Checkout build tooling (this repo)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with: { path: tooling, persist-credentials: false }
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with: { python-version: '3.13' }
+
+      - name: Download the source
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53  # v6.0.0
+        with: { name: "audio-source-${{ needs.resolve.outputs.tag }}" }
+
+      - name: Unpack it beside the paired llama.cpp source and CPU package
+        run: |
+          set -euxo pipefail
+          case '${{ matrix.os }}' in
+            linux)   CPU="app-${LT}-linux-${{ matrix.arch }}-cpu.tar.gz" ;;
+            windows) CPU="app-${LT}-windows-${{ matrix.arch }}-cpu.zip" ;;
+            macos)   CPU="llama-${LT}-bin-macos-${{ matrix.arch }}.tar.gz" ;;
+          esac
+          gh release download "$LT" --repo "$LLAMA_REPO" --pattern "llama.cpp-source-${LT}.tar.gz" --output llama-src.tar.gz
+          gh release download "$LT" --repo "$LLAMA_REPO" --pattern "$CPU" --output "llama-cpu.${{ matrix.ext }}"
+          mkdir -p src llama_src llama_cpu
+          tar -xzf "audio.cpp-source-${TAG}.tar.gz" -C src --strip-components=1
+          tar -xzf llama-src.tar.gz -C llama_src --strip-components=1
+          case '${{ matrix.os }}' in
+            windows) python -m zipfile -e llama-cpu.zip llama_cpu ;;
+            macos)   tar -xzf llama-cpu.tar.gz -C llama_cpu --strip-components=1 ;;
+            linux)   tar -xzf llama-cpu.tar.gz -C llama_cpu ;;
+          esac
+          test "$(tr -d '\r\n' < src/UNSLOTH_SOURCE_COMMIT)" = '${{ needs.resolve.outputs.commit }}'
+          test -f llama_src/ggml/CMakeLists.txt
+
+      - name: Toolchain (Linux)
+        if: matrix.os == 'linux'
+        run: |
+          set -eux
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update
+          sudo apt-get install -y gcc-13 g++-13 ninja-build binutils
+          { echo "CC=gcc-13"; echo "CXX=g++-13"; } >> "$GITHUB_ENV"
+
+      # llama.cpp's Linux ARM64 ggml uses LLVM's OpenMP: the same compiler keeps one OpenMP runtime in the process.
+      - name: Toolchain (Linux ARM64, clang 19)
+        if: matrix.os == 'linux' && matrix.arch == 'arm64'
+        run: |
+          set -eux
+          wget -q https://apt.llvm.org/llvm.sh && chmod +x llvm.sh && sudo ./llvm.sh 19
+          sudo apt-get install -y libomp-19-dev
+          { echo "CC=clang-19"; echo "CXX=clang++-19"; } >> "$GITHUB_ENV"
+
+      - name: Toolchain (Windows)
+        if: matrix.os == 'windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1.13.0
+        with: { arch: "${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}" }
+
+      # Only the engine is compiled, and it changes only with a new audio.cpp or new ggml headers.
+      - name: ccache
+        if: matrix.runner != 'windows-11-arm'
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af  # v1.2.28
+        with: { key: "slim-${{ matrix.os }}-${{ matrix.arch }}", variant: ccache, evict-old-files: 14d, max-size: 1G }
+
+      - name: Build (Linux, macOS)
+        if: matrix.os != 'windows'
+        env:
+          AUDIOCPP_VERSION: ${{ needs.resolve.outputs.tag }}
+          LLAMA_GGML_DIR: ${{ github.workspace }}/llama_src/ggml
+          LLAMA_RUNTIME_DIR: ${{ matrix.os == 'linux' && format('{0}/llama_cpu', github.workspace) || '' }}
+          EXTRA_CMAKE_ARGS: -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        run: |
+          set -eux
+          bash tooling/scripts/unsloth/build_unix.sh src build slim
+          echo "BIN_DIR=$PWD/build/bin" >> "$GITHUB_ENV"
+
+      - name: Build (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $extra = @()
+          if ('${{ matrix.arch }}' -eq 'x64') { $extra = @('-DCMAKE_C_COMPILER_LAUNCHER=ccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache') }
+          & tooling/scripts/unsloth/build_windows_slim.ps1 -Source "$env:GITHUB_WORKSPACE/src" -Build "$env:GITHUB_WORKSPACE/build" `
+            -Version $env:TAG -Arch '${{ matrix.arch }}' -LlamaGgmlDir "$env:GITHUB_WORKSPACE/llama_src/ggml" -ExtraArgs $extra
+          if ($LASTEXITCODE -ne 0) { throw 'slim build failed' }
+          "BIN_DIR=$env:GITHUB_WORKSPACE\build\bin" | Add-Content $env:GITHUB_ENV
+
+      - name: Bundle VC runtime
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $redist = Get-ChildItem "$(& $vswhere -latest -property installationPath)\VC\Redist\MSVC" -Directory |
+            Sort-Object { try { [version]$_.Name } catch { [version]'0.0' } } -Descending | Select-Object -First 1
+          $dirs = @(Get-ChildItem (Join-Path $redist.FullName '${{ matrix.arch }}') -Directory | Where-Object { $_.Name -match '^Microsoft\.VC\d+\.(CRT|OPENMP)$' })
+          if ($dirs.Count -eq 0) { throw "no VC runtime under $($redist.FullName)" }
+          $dirs | ForEach-Object { Get-ChildItem "$($_.FullName)\*.dll" } |
+            Where-Object { $_.Name -match '^(vcruntime140|msvcp140|vcomp140)' } | Copy-Item -Destination $env:BIN_DIR
+
+      - name: Sign Windows binaries
+        if: matrix.os == 'windows'
+        uses: ./tooling/.github/actions/sign-windows
+        with:
+          path: ${{ env.BIN_DIR }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-account: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          azure-certificate-profile: ${{ secrets.AZURE_CERTIFICATE_PROFILE_NAME }}
+
+      - name: Package
+        run: |
+          set -eux
+          python tooling/scripts/unsloth/package_bundle.py --bin-dir "$BIN_DIR" --src-dir src --out-dir dist \
+            --tag "$TAG" --upstream-tag '${{ needs.resolve.outputs.upstream_tag }}' --commit '${{ needs.resolve.outputs.commit }}' \
+            --source-repo "$GITHUB_REPOSITORY" --os '${{ matrix.os }}' --arch '${{ matrix.arch }}' --accel slim \
+            --min-os '${{ matrix.min_os }}' --espeak-commit '${{ needs.resolve.outputs.espeak_commit }}' --full-release "$FULL" \
+            --llama-dir llama_cpu --llama-ggml-dir llama_src/ggml --llama-tag "$LT" --llama-ggml-tree '${{ needs.resolve.outputs.ggml_tree }}'
+
+      - name: Verify every PE in the bundle is signed
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          & tooling/.github/scripts/assert-windows-bundle-signed.ps1 -Path @("dist/$env:ASSET")
+          exit $LASTEXITCODE
+
+      - name: Cache smoke models
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with: { path: smoke-models, key: "${{ env.SMOKE_MODELS_KEY }}", enableCrossOsArchive: true }
+
+      - name: Validate on the paired llama.cpp package (Kokoro + Moonshine)
+        run: |
+          set -eux
+          python tooling/scripts/unsloth/validate_bundle.py --bundle "dist/$ASSET" --ggml-dir llama_cpu \
+            --expect-backends cpu ${{ matrix.os == 'linux' && '--max-glibc 2.35' || '' }} --smoke --backend cpu --models-dir smoke-models
+
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        with:
+          name: audio-${{ needs.resolve.outputs.tag }}-${{ matrix.os }}-${{ matrix.arch }}-slim
+          path: dist/audio-*-slim.*
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    name: Assemble metadata + publish
+    needs: [resolve, build]
+    runs-on: ubuntu-22.04-arm
+    permissions:
+      contents: write
+      actions: write   # delete this run's artifacts once published
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.resolve.outputs.tag }}
+      FULL: ${{ needs.resolve.outputs.full_tag }}
+      LT: ${{ needs.resolve.outputs.llama_tag }}
+      UT: ${{ needs.resolve.outputs.upstream_tag }}
+      COMMIT: ${{ needs.resolve.outputs.commit }}
+    steps:
+      - name: Checkout build tooling (this repo)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with: { path: tooling, persist-credentials: false }
+
+      - name: Download bundles
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53  # v6.0.0
+        with: { path: dist, pattern: 'audio-*', merge-multiple: true }
+
+      - name: Coverage, sources, manifest, checksums
+        run: |
+          set -euo pipefail
+          python3 tooling/scripts/unsloth/package_bundle.py --emit-espeak-source --dist dist --tag "$TAG"
+          for a in ubuntu-x64-slim.tar.gz ubuntu-arm64-slim.tar.gz windows-x64-slim.zip windows-arm64-slim.zip macos-arm64-slim.tar.gz macos-x64-slim.tar.gz; do
+            [ -s "dist/audio-${TAG}-bin-$a" ] || { echo "ERROR: missing audio-${TAG}-bin-$a" >&2; exit 1; }
+          done
+          python3 tooling/scripts/unsloth/package_bundle.py --emit-manifest --emit-sha256 --dist dist --out dist \
+            --tag "$TAG" --upstream-tag "$UT" --commit "$COMMIT" --source-repo "$GITHUB_REPOSITORY"
+          ls -la dist
+
+      # Never the repo's "latest" release: that stays the full one.
+      - name: Publish GitHub release (draft first, then atomic)
+        if: needs.resolve.outputs.publish == 'true'
+        run: |
+          set -euxo pipefail
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --latest=false --title "audio.cpp slim $TAG" \
+            --notes "audiocpp_server ${UT} on the ggml libraries of [llama.cpp ${LT}](https://github.com/${LLAMA_REPO}/releases/tag/${LT}). Built from the source of [${FULL}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${FULL}) plus the adapter to that ggml; both source archives are attached." dist/*
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate -q '.artifacts[].id' \
+            | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --silent || true; done
+
+  alert:
+    name: Alert on failure
+    if: always() && github.event_name != 'workflow_dispatch'
+    needs: [resolve, build, assemble]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/prebuilt-alert
+        with:
+          status: ${{ (contains(needs.*.result, 'failure')) && 'failure' || 'success' }}
+          key: audio-cpp-slim-prebuilt
+          title: 'audio.cpp slim prebuilt is failing'
+          details: 'Studio keeps the package it has; new llama.cpp releases stay without a matching audio.cpp.'
+          token: ${{ github.token }}

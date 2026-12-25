@@ -109,6 +109,21 @@ def unpack(bundle: Path, work: Path) -> Path:
     return dest
 
 
+def wire_ggml(root: Path, llama_dir: Path) -> None:
+    """Slim bundle: put the llama.cpp package's ggml beside the server, as Studio does, and check the pairing."""
+    info = json.loads((root / INFO_NAME).read_text(encoding="utf-8"))
+    own = sorted(p.name for p in root.iterdir() if re.match(r"^(lib)?ggml", p.name, re.I))
+    (fail if own else ok)(f"the bundle carries no ggml of its own{': ' + ', '.join(own) if own else ''}")
+    for p in sorted(llama_dir.iterdir()):
+        if re.match(r"^(lib)?(ggml|omp)", p.name, re.I) and p.suffix.lower() != ".exe" and not (root / p.name).exists():
+            shutil.copy2(p, root / p.name, follow_symlinks=True)
+    wanted = info.get("requires_ggml_sonames") or []
+    missing = [n for n in wanted if not (root / n).is_file()]
+    (fail if missing or not wanted else ok)(
+        f"llama.cpp {info.get('requires_llama_tag')} provides {', '.join(wanted)}"
+        + (f" (missing {', '.join(missing)})" if missing else ""))
+
+
 def check_layout(root: Path, server: Path, asset: str | None) -> dict:
     info: dict = {}
     if not server.is_file():
@@ -533,6 +548,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-glibc", help="newest GLIBC_ symbol version allowed, e.g. 2.35 (Linux)")
     ap.add_argument("--lib-path", action="append", default=[],
                     help="extra loader dir, e.g. torch's nvidia/*/lib (repeatable)")
+    ap.add_argument("--ggml-dir", help="slim bundle: the unpacked llama.cpp package it runs on")
     ap.add_argument("--no-run", action="store_true", help="static checks only (no device for this build)")
     ap.add_argument("--smoke", action="store_true", help="Kokoro TTS + Moonshine STT through the HTTP server")
     ap.add_argument("--backend", default="cpu", help="server config backend for --smoke")
@@ -554,6 +570,8 @@ def main(argv: list[str] | None = None) -> int:
         info = check_layout(root, server, None if bundle.is_dir() else bundle.name)
         if not server.is_file():
             return 1
+        if a.ggml_dir:
+            wire_ggml(root, Path(a.ggml_dir).resolve())
         if sys.platform.startswith("linux"):
             closure_linux(root, a.lean_cuda, a.max_glibc, a.lib_path)
         elif sys.platform == "darwin":
