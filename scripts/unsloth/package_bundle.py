@@ -7,7 +7,8 @@ Modes:
 
   package (default)   Curate one audiocpp_server bundle from a build's bin dir:
                       the server, the local shared-library closure (dlopen'd
-                      ggml CPU variants included), espeak-ng-data.bin, LICENSE,
+                      ggml CPU variants included; on Linux also libgomp.so.1),
+                      espeak-ng-data.bin, LICENSE,
                       licenses/ (eSpeak-ng GPL text + source offer, vendored
                       notices), BUILD_INFO.txt (Unsloth fingerprint) and an
                       embedded UNSLOTH_AUDIO_CPP_PREBUILT_INFO.json whose keys
@@ -88,6 +89,8 @@ FORBIDDEN_IN_BUNDLE = re.compile(
     r"^(lib)?(cudart|cublas|cublasLt|cufft|nccl|nvrtc|nvJitLink)(64)?([._-].*)?\.(so(\.\d+)*|dll|dylib)$",
     re.I,
 )
+# GCC's OpenMP runtime; a plain Ubuntu lacks it, so the bundle carries it.
+LIBGOMP = "libgomp.so.1"
 CUDART_DLL_RE = re.compile(r"^(cudart64|cublas64|cublasLt64)_[0-9]+\.dll$", re.I)
 
 _C_ENV = {**os.environ, "LC_ALL": "C", "LANG": "C"}
@@ -166,6 +169,15 @@ def _copy(bin_dir: Path, stage: Path, name: str, symlinks: bool) -> None:
         shutil.copy2(src, dst, follow_symlinks=True)
 
 
+def _host_library(name: str) -> Path | None:
+    triplet = os.uname().machine + "-linux-gnu"
+    for d in (f"/usr/lib/{triplet}", f"/lib/{triplet}", "/usr/lib64", "/lib64", "/usr/lib"):
+        p = Path(d, name)
+        if p.is_file():
+            return p.resolve()
+    return None
+
+
 def curate(os_name: str, bin_dir: Path, stage: Path) -> list[str]:
     """Copy the server, its local library closure and the eSpeak data into stage."""
     server = _server_name(os_name)
@@ -193,6 +205,11 @@ def curate(os_name: str, bin_dir: Path, stage: Path) -> list[str]:
                 if (bin_dir / need).exists():
                     _copy(bin_dir, stage, need, symlinks=True)
                     roots.append(stage / need)
+                elif need == LIBGOMP:
+                    host = _host_library(need)
+                    if host is None:
+                        die(f"the server needs {need}, which this build host does not have")
+                    shutil.copy2(host, stage / need)
     elif os_name == "macos":
         roots = [stage / server]
         for pat in ("libggml*.dylib", "libggml*.so"):
@@ -262,6 +279,28 @@ def emit_espeak_source(dist: Path, tag: str) -> int:
     return 0
 
 
+def write_libgomp_license(dest: Path) -> None:
+    copyright_file = Path("/usr/share/doc/libgomp1/copyright")
+    if not copyright_file.is_file():
+        die(f"{copyright_file} missing: cannot ship {LIBGOMP} without its license")
+    # One line per installed architecture, all of the same version.
+    query = _run(["dpkg-query", "-W", "-f=${source:Package} ${source:Version}\n", "libgomp1"])
+    source, version = query.splitlines()[0].split()
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(copyright_file, dest / "copyright", follow_symlinks=True)
+    (dest / "SOURCE.txt").write_text(
+        f"{LIBGOMP} is the unmodified file of the package libgomp1, part of GCC.\n"
+        "\n"
+        f"source package: {source}\n"
+        f"version:        {version}\n"
+        "source:         the toolchain PPA the build takes its compiler from,\n"
+        "                https://launchpad.net/~ubuntu-toolchain-r/+archive/ubuntu/test/+packages"
+        f"?field.name_filter={source}\n"
+        "                or, when that version is not listed there, Ubuntu itself,\n"
+        f"                https://launchpad.net/ubuntu/+source/{source}/{version}\n"
+        "upstream:       https://gcc.gnu.org (directory libgomp)\n", encoding="utf-8")
+
+
 def write_licenses(stage: Path, cfg: dict, espeak: dict) -> None:
     src = Path(cfg["src_dir"])
     bin_dir = Path(cfg["bin_dir"])
@@ -282,6 +321,9 @@ def write_licenses(stage: Path, cfg: dict, espeak: dict) -> None:
         if (src / rel).is_file():
             (lic / name).mkdir(exist_ok=True)
             shutil.copy2(src / rel, lic / name / "LICENSE")
+
+    if (stage / LIBGOMP).is_file():
+        write_libgomp_license(lic / "libgomp")
 
     commit = cfg["espeak_commit"]
     (lic / "espeak-ng" / "SOURCE.txt").write_text(

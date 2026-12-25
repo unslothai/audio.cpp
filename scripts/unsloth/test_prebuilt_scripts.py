@@ -208,6 +208,52 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self.assertTrue(pb.FORBIDDEN_IN_BUNDLE.match("cublas64_12.dll"))
         self.assertFalse(pb.FORBIDDEN_IN_BUNDLE.match("libggml-cuda.so"))
 
+    def test_libgomp_ships_with_its_license(self):
+        host = shutil.copy2(shutil.which("true"), self.tmp / "libgomp.so.1.0.0")
+        real = pb._elf_needed
+
+        def license_stub(dest):
+            dest.mkdir(parents=True)
+            (dest / "copyright").write_text("GPL-3.0 with the GCC Runtime Library Exception")
+
+        needs = unittest.mock.patch.object(
+            pb, "_elf_needed", lambda path: ["libgomp.so.1"] if path.name == "audiocpp_server" else real(path))
+        with needs, unittest.mock.patch.object(pb, "_host_library", return_value=Path(host)), \
+                unittest.mock.patch.object(pb, "write_libgomp_license", license_stub):
+            self.assertEqual(self.package(), 0)
+        with tarfile.open(self.dist / f"audio-{TAG}-bin-ubuntu-x64-cpu.tar.gz") as t:
+            self.assertTrue(t.getmember("libgomp.so.1").isfile())
+            self.assertIn("licenses/libgomp/copyright", t.getnames())
+        with needs, unittest.mock.patch.object(pb, "_host_library", return_value=None), \
+                self.assertRaises(SystemExit):
+            pb.curate("linux", self.bin, Path(tempfile.mkdtemp(dir=self.tmp)))
+
+    @unittest.skipUnless(Path("/usr/share/doc/libgomp1/copyright").is_file(), "needs the libgomp1 package")
+    def test_libgomp_source_names_the_exact_version(self):
+        # dpkg-query prints one line per installed architecture (amd64 + i386).
+        line = "gcc-16 16-20260315-1ubuntu1~22~ppa1\n"
+        with unittest.mock.patch.object(pb, "_run", return_value=line * 2):
+            pb.write_libgomp_license(self.tmp / "gomp")
+        text = (self.tmp / "gomp/SOURCE.txt").read_text()
+        self.assertIn("version:        16-20260315-1ubuntu1~22~ppa1\n", text)
+        self.assertIn("/ubuntu/test/+packages?field.name_filter=gcc-16\n", text)
+        self.assertIn("/ubuntu/+source/gcc-16/16-20260315-1ubuntu1~22~ppa1\n", text)
+        self.assertTrue((self.tmp / "gomp/copyright").is_file())
+
+    @unittest.skipUnless(shutil.which("gcc"), "needs a compiler")
+    def test_validator_refuses_a_missing_libgomp(self):
+        root = self.tmp / "omp"
+        root.mkdir()
+        (self.tmp / "omp.c").write_text("#include <omp.h>\nint main(void){return omp_get_max_threads() < 1;}\n")
+        subprocess.run(["gcc", "-fopenmp", str(self.tmp / "omp.c"), "-o", str(root / "audiocpp_server")], check=True)
+        for present, expected in ((False, 1), (True, 0)):
+            if present:
+                shutil.copy2(pb._host_library(pb.LIBGOMP), root / pb.LIBGOMP)
+            vb.failures.clear()
+            _, out = _quiet(vb.closure_linux, root, None, None, [])
+            self.assertEqual(len(vb.failures), expected, out)
+        vb.failures.clear()
+
     def test_cudart_zip_and_aggregate(self):
         self.assertEqual(self.package(), 0)
         rt = self.tmp / "cudart"
