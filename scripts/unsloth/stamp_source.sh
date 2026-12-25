@@ -68,6 +68,5 @@ if [ -f "$ATTENTION_PROBE" ] && grep -q 'AUDIOCPP_CUDA_DRIVER_PROBE' "$ATTENTION
 fi
 # No cuFFT: only the NeuTTS / MioTTS / Plapre codecs used it, and every CUDA user paid for it.
 python3 "$(dirname "${BASH_SOURCE[0]}")/drop_cufft.py" "$SRC"
-# An updated CUDA graph can hang on Hopper and datacenter Blackwell.
 python3 "$(dirname "${BASH_SOURCE[0]}")/fix_cuda_graph_update.py" "$SRC"
 echo "stamped $SRC: git ${SHORT} ${DATE}"

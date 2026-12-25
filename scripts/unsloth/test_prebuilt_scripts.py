@@ -50,7 +50,6 @@ def write_cufft_fixture(src: Path) -> Path:
 
 
 def write_cuda_graph_fixture(src: Path) -> Path:
-    """The upstream lines fix_cuda_graph_update.py rewrites, with others around them."""
     path = src / fix_cuda_graph_update.SOURCE
     path.parent.mkdir(parents=True)
     path.write_bytes(_cuda_graph_source(0).encode())
@@ -331,10 +330,9 @@ class PrebuiltScriptsTest(unittest.TestCase):
     def test_fix_cuda_graph_update(self):
         fix, src = fix_cuda_graph_update, self.tmp / "graph-src"
         path = write_cuda_graph_fixture(src)
-        for _ in range(2):  # restamping is a no-op
+        for _ in range(2):
             self.assertEqual(_quiet(fix.main, [str(src)])[0], 0)
             self.assertEqual(path.read_bytes().decode(), _cuda_graph_source(1))
-        # Upstream moved: refuse, and leave the file as it was.
         for old, _ in fix.EDITS:
             moved = _cuda_graph_source(0).replace(old, "// moved\n").encode()
             path.write_bytes(moved)
@@ -463,7 +461,7 @@ class PrebuiltScriptsTest(unittest.TestCase):
                 self.assertNotIn("# obsolete", stamped_patch)
                 self.assertIn("#include <io.h>", stamped_patch)
                 self.assertEqual(stamped_patch.count("# BEGIN UNSLOTH_WINDOWS_COMPAT"), 1)
-        shutil.rmtree(cm / "external")  # upstream moved ggml: no build without the graph fix
+        shutil.rmtree(cm / "external")
         r = subprocess.run(["bash", str(HERE / "stamp_source.sh"), str(cm), COMMIT, "2026-09-24"],
                            capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
