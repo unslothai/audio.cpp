@@ -801,7 +801,7 @@ index a4f36045..9b5ae513 100644
          throw std::runtime_error("torch CUDA TensorIterator randn fast path was requested but CUDA runtime was not built");
      }
 diff --git a/src/framework/text/espeak_data.cpp b/src/framework/text/espeak_data.cpp
-index 592d9256..58a54c94 100644
+index 592d9256..a17629e5 100644
 --- a/src/framework/text/espeak_data.cpp
 +++ b/src/framework/text/espeak_data.cpp
 @@ -6,6 +6,7 @@
@@ -832,7 +832,7 @@ index 592d9256..58a54c94 100644
 +    static std::map<std::string, fs::path> checked;
 +    std::error_code error;
 +    const auto key = package.u8string() + '|' + std::to_string(fs::file_size(package, error)) + '|' +
-+        std::to_string(fs::last_write_time(package, error).time_since_epoch().count());
++        std::to_string(static_cast<long long>(fs::last_write_time(package, error).time_since_epoch().count())); // __int128 in libc++
 +    const std::lock_guard<std::mutex> lock(mutex);
 +    auto & data = checked[key];
 +    if (data.empty() || !fs::is_regular_file(data / "phontab", error)) {
