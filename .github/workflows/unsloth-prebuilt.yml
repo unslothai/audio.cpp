@@ -8,7 +8,7 @@ name: Unsloth audio.cpp prebuilt (full release)
 #   resolve   upstream_tag (0xShug0/audio.cpp) -> immutable commit SHA, stamped
 #             source tarball uploaded ONCE; every build job extracts that tree.
 #   build     unsloth-prebuilt-build.yml: Linux x64 (cpu, cpu-portable, vulkan,
-#             lean cuda12 / cuda13), Linux arm64 cpu (best-effort), Windows x64
+#             lean cuda12 / cuda13), Linux arm64 cpu + cuda13 (best-effort), Windows x64
 #             (cpu, cpu-portable, vulkan, cuda12, cuda13 + cudart zips), macOS
 #             arm64 / x64; Windows ARM64 cpu + cuda13 + runtime companion.
 #             Each bundle is validated on its own runner.
@@ -269,7 +269,7 @@ jobs:
   assemble:
     name: Assemble metadata + publish
     needs: [resolve, build]
-    # The child's only best-effort leg (ubuntu arm64) is continue-on-error, so a
+    # The child's best-effort legs (ubuntu arm64) are continue-on-error, so a
     # green child means every required leg succeeded; the coverage gate below
     # re-checks the required asset set by name.
     if: >-
@@ -358,8 +358,10 @@ jobs:
             "espeak-ng-source-${TAG}.tar.gz"; do
             [ -s "dist/$f" ] || { echo "ERROR: missing required asset $f" >&2; fail=1; }
           done
-          [ -s "dist/audio-${TAG}-bin-ubuntu-arm64-cpu.tar.gz" ] \
-            || echo "::warning::best-effort ubuntu-arm64-cpu bundle is absent; publishing without it"
+          for accel in cpu cuda13; do
+            [ -s "dist/audio-${TAG}-bin-ubuntu-arm64-${accel}.tar.gz" ] \
+              || echo "::warning::best-effort ubuntu-arm64-${accel} bundle is absent; publishing without it"
+          done
           [ "$fail" = 0 ] || { echo "ERROR: refusing to publish an incomplete set" >&2; exit 1; }
           echo "required coverage complete"
 

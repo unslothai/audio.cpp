@@ -49,6 +49,8 @@ env:
   # JIT from it. CUDA 13 dropped sm_50-72, so both lines share one list.
   CUDA12_ARCHS: '75-real;80-real;86-real;89-real;90-real;100-real;120-real;100-virtual'
   CUDA13_ARCHS: '75-real;80-real;86-real;89-real;90-real;100-real;120-real;100-virtual'
+  # Linux arm64: also DGX Spark's sm_121 (sm_120a kernels do not run on it).
+  CUDA13_ARM64_ARCHS: '75-real;80-real;86-real;89-real;90-real;100-real;120-real;121-real;100-virtual'
   # Linux containers + Windows Jimver installs. 13.0 matches torch's cu130
   # wheels, whose libcudart.so.13 / cudart64_13.dll Studio reuses.
   CUDA12_TOOLKIT: '12.8.1'
@@ -151,16 +153,19 @@ jobs:
     # are linked dynamically and NOT shipped, cuFFT not at all (Studio loads them from
     # torch's nvidia-* wheels), NCCL is off. Built in NVIDIA's ubuntu22.04 devel
     # image so the glibc floor stays 2.35.
-    name: ubuntu/x64-${{ matrix.accel }}
-    runs-on: ubuntu-22.04
+    name: ubuntu/${{ matrix.arch }}-${{ matrix.accel }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
+    continue-on-error: ${{ matrix.optional }}
     container: nvidia/cuda:${{ matrix.toolkit }}-devel-ubuntu22.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { accel: cuda12, major: 12, toolkit: '12.8.1' }
-          - { accel: cuda13, major: 13, toolkit: '13.0.2' }
+          - { arch: x64,   accel: cuda12, major: 12, toolkit: '12.8.1', runner: ubuntu-22.04,     optional: false }
+          - { arch: x64,   accel: cuda13, major: 13, toolkit: '13.0.2', runner: ubuntu-22.04,     optional: false }
+          # DGX Spark, GH200. Best-effort, like the arm64 CPU leg.
+          - { arch: arm64, accel: cuda13, major: 13, toolkit: '13.0.2', runner: ubuntu-22.04-arm, optional: true }
     env:
       CC: gcc-13
       CXX: g++-13
@@ -205,19 +210,19 @@ jobs:
       - name: Build
         env:
           AUDIOCPP_VERSION: ${{ inputs.tag }}
-          CUDA_ARCHS: ${{ matrix.accel == 'cuda12' && env.CUDA12_ARCHS || env.CUDA13_ARCHS }}
+          CUDA_ARCHS: ${{ matrix.arch == 'arm64' && env.CUDA13_ARM64_ARCHS || matrix.accel == 'cuda12' && env.CUDA12_ARCHS || env.CUDA13_ARCHS }}
         run: bash tooling/scripts/unsloth/build_unix.sh src build cuda
 
       - name: Package
         env:
-          CUDA_ARCHS: ${{ matrix.accel == 'cuda12' && env.CUDA12_ARCHS || env.CUDA13_ARCHS }}
+          CUDA_ARCHS: ${{ matrix.arch == 'arm64' && env.CUDA13_ARM64_ARCHS || matrix.accel == 'cuda12' && env.CUDA12_ARCHS || env.CUDA13_ARCHS }}
         run: |
           set -eux
           python3 tooling/scripts/unsloth/package_bundle.py \
             --bin-dir build/bin --src-dir src --out-dir dist \
             --tag '${{ inputs.tag }}' --upstream-tag '${{ inputs.upstream_tag }}' \
             --commit '${{ inputs.commit }}' --source-repo '${{ inputs.repo }}' \
-            --os linux --arch x64 --accel '${{ matrix.accel }}' \
+            --os linux --arch '${{ matrix.arch }}' --accel '${{ matrix.accel }}' \
             --runtime-line '${{ matrix.accel }}' --cuda-toolkit '${{ matrix.toolkit }}' --sms "$CUDA_ARCHS" \
             --min-os glibc-2.35 --espeak-commit '${{ inputs.espeak_commit }}' --no-run
 
@@ -235,7 +240,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cudastub"
           ln -sf /usr/local/cuda/lib64/stubs/libcuda.so "$RUNNER_TEMP/cudastub/libcuda.so.1"
           python3 tooling/scripts/unsloth/validate_bundle.py \
-            --bundle "dist/audio-${{ inputs.tag }}-bin-ubuntu-x64-${{ matrix.accel }}.tar.gz" \
+            --bundle "dist/audio-${{ inputs.tag }}-bin-ubuntu-${{ matrix.arch }}-${{ matrix.accel }}.tar.gz" \
             --expect-backends cpu,cuda --lean-cuda '${{ matrix.major }}' --max-glibc 2.35 \
             --lib-path "$RUNNER_TEMP/cudastub" \
             --smoke --backend cpu --models-dir smoke-models
@@ -243,8 +248,8 @@ jobs:
       - name: Upload bundle artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
         with:
-          name: audio-${{ inputs.tag }}-bin-ubuntu-x64-${{ matrix.accel }}
-          path: dist/audio-${{ inputs.tag }}-bin-ubuntu-x64-${{ matrix.accel }}.tar.gz
+          name: audio-${{ inputs.tag }}-bin-ubuntu-${{ matrix.arch }}-${{ matrix.accel }}
+          path: dist/audio-${{ inputs.tag }}-bin-ubuntu-${{ matrix.arch }}-${{ matrix.accel }}.tar.gz
           if-no-files-found: error
           retention-days: 7
 
