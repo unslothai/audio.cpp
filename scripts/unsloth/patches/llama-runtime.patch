@@ -841,6 +841,20 @@ index 592d9256..a17629e5 100644
 +    return data;
 +}
  }
+diff --git a/src/models/ace_step/vae_decoder.cpp b/src/models/ace_step/vae_decoder.cpp
+index e81bd4e2..5b29489f 100644
+--- a/src/models/ace_step/vae_decoder.cpp
++++ b/src/models/ace_step/vae_decoder.cpp
+@@ -833,6 +833,9 @@ public:
+         const int64_t frame_factor = audio_frames_per_latent(config);
+         const bool use_col2im_conv_transpose =
+             backend_type_ == core::BackendType::Cuda ||
++#ifdef AUDIOCPP_LLAMA_RUNTIME  // llama.cpp's transposed convolution on Metal runs one thread per threadgroup
++            backend_type_ == core::BackendType::Metal ||
++#endif
+             (!core::uses_host_graph_plan(backend_type_) &&
+              latents.frames > decode_direct_frame_limit(backend_type_));
+         engine::debug::trace_log_scalar("ace_step.vae.decode.chunk_frames", kChunkFrames);
 diff --git a/src/models/dbs/graph.cpp b/src/models/dbs/graph.cpp
 index 59589931..0761934b 100644
 --- a/src/models/dbs/graph.cpp
