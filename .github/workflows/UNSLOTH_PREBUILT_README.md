@@ -154,6 +154,7 @@ This is upstream's naming, which the Studio installer's resolver also reads.
 | `audio-<tag>-bin-ubuntu-x64-cuda12.tar.gz` | `ubuntu-22.04` + `nvidia/cuda:12.8.1-devel-ubuntu22.04` | lean, see below | yes |
 | `audio-<tag>-bin-ubuntu-x64-cuda13.tar.gz` | `ubuntu-22.04` + `nvidia/cuda:13.0.2-devel-ubuntu22.04` | lean, see below | yes |
 | `audio-<tag>-bin-ubuntu-arm64-cpu.tar.gz` | `ubuntu-22.04-arm` | gcc-13 | best-effort |
+| `audio-<tag>-bin-ubuntu-arm64-cuda13.tar.gz` | `ubuntu-22.04-arm` + `nvidia/cuda:13.0.2-devel-ubuntu22.04` | lean like x64, plus sm_121a kernels for DGX Spark | best-effort |
 | `audio-<tag>-bin-windows-x64-cpu.zip` | `windows-2022` | upstream `build_windows.ps1`, `-CpuArch avx2` | yes |
 | `audio-<tag>-bin-windows-x64-cpu-portable.zip` | `windows-2022` | `-CpuArch all`: every ggml CPU variant, picked at runtime (baseline on tags before v0.9.7) | yes |
 | `audio-<tag>-bin-windows-x64-vulkan.zip` | `windows-2022` | Vulkan SDK 1.4.357.0 | yes |
