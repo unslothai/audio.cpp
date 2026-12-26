@@ -16,6 +16,8 @@ Modes:
                       unpacked bundle reads as the same backend. Archive to
                       audio-<tag>-bin-<os>-<arch>-<accel>.{tar.gz,zip}.
 
+  --repack DIR        Zip an unpacked Windows bundle again after signing.
+
   --cudart-dir DIR    Windows only: zip the CUDA runtime DLLs of one CUDA line
                       into audio-<tag>-cudart-windows-<arch>-<accel>.zip, the
                       companion Studio downloads unless torch ships the line.

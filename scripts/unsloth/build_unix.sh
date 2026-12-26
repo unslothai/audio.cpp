@@ -6,13 +6,16 @@
 # macOS. The CI jobs call exactly this script, so a local run reproduces them.
 #
 # usage: build_unix.sh <src_dir> <build_dir> <flavour>
-#   flavour=slim: no ggml of its own; the accelerators come from the llama.cpp package's ggml, so they stay OFF here.
+#   flavour: cpu | cpu-portable | vulkan | cuda | metal | slim
+#     slim: no ggml of its own; the accelerators come from the llama.cpp package's ggml, so they stay OFF here.
 # env:
 #   AUDIOCPP_VERSION    version string compiled into --version (required)
 #   CUDA_ARCHS          CMAKE_CUDA_ARCHITECTURES for flavour=cuda (required there)
 #   JOBS                parallel build jobs (default: all cores)
 #   MACOS_METAL         ON|OFF for flavour=metal (default ON; the Intel slice sets OFF)
 #   MACOS_DEPLOYMENT    CMAKE_OSX_DEPLOYMENT_TARGET (default 13.3)
+#   LLAMA_GGML_DIR      flavour=slim: ggml/ of the llama.cpp package's source archive (required there)
+#   LLAMA_RUNTIME_DIR   flavour=slim, Linux: the unpacked package, to link its libraries (else ggml is built to link)
 #   LLAMA_GGML_COMMIT   flavour=slim: what ggml_commit() of that package returns; the server refuses any other
 #   EXTRA_CMAKE_ARGS    appended verbatim (word-split)
 #

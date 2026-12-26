@@ -3,7 +3,9 @@
 
 name: Unsloth audio.cpp prebuilt (slim, on llama.cpp's ggml)
 
-# Always a PRERELEASE: Studio offers the newest normal release as its update; older versions would find no slim package for their host.
+# Always a PRERELEASE: Studio offers the newest normal release as its update; older versions would find no package for their host in it.
+# The first one is published by hand, after tests on real machines: until then automatic runs build nothing.
+# build runs foreign code and gets no secret; sign has the signing secrets and runs nothing from the bundle.
 
 on:
   # Backstop: unsloth-prebuilt.yml starts this workflow when a full release is published; this covers a missed start.
