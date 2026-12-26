@@ -599,7 +599,7 @@ def do_repack(a: argparse.Namespace) -> int:
         die(f"--repack needs --out-dir and an unpacked bundle with {INFO_NAME}")
     info = json.loads((stage / INFO_NAME).read_text(encoding="utf-8"))
     m = BUNDLE_RE.match(info.get("asset") or "")
-    if not m or m.group("os") != "windows":
+    if not m or m.group("os") != "windows" or re.search(r"[/\\:]", info["asset"]):
         die(f"--repack is for Windows bundles, not {info.get('asset')!r}")
     info["server_sha256"] = sha256_file(stage / _server_name("windows"))
     (stage / INFO_NAME).write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")

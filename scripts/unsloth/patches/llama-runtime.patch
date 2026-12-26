@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index e673bbd..ed0d37c 100644
+index e673bbd..dd7e846 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -445,7 +445,51 @@ if (NOT EXISTS "${AUDIOCPP_GGML_SOURCE_DIR}/CMakeLists.txt")
+@@ -445,7 +445,48 @@ if (NOT EXISTS "${AUDIOCPP_GGML_SOURCE_DIR}/CMakeLists.txt")
      message(FATAL_ERROR "AUDIOCPP_GGML_SOURCE_DIR does not point to a ggml source tree: ${AUDIOCPP_GGML_SOURCE_DIR}")
  endif()
  message(STATUS "Using ggml source: ${AUDIOCPP_GGML_SOURCE_DIR}")
@@ -36,10 +36,7 @@ index e673bbd..ed0d37c 100644
 +        if (APPLE)
 +            set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
 +        endif()
-+        # Beside the programs, where the eSpeak data packer finds them during the build.
-+        set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 +        add_subdirectory("${AUDIOCPP_GGML_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/ggml")
-+        unset(CMAKE_LIBRARY_OUTPUT_DIRECTORY)
 +        set(BUILD_SHARED_LIBS OFF)
 +        target_compile_definitions(ggml INTERFACE AUDIOCPP_LLAMA_RUNTIME=1)
 +    endif()
@@ -55,7 +52,7 @@ index e673bbd..ed0d37c 100644
  add_subdirectory(external/sentencepiece EXCLUDE_FROM_ALL)
  
  add_compile_options(
-@@ -3745,6 +3789,16 @@ add_library(engine_runtime STATIC
+@@ -3745,6 +3786,16 @@ add_library(engine_runtime STATIC
      src/framework/runtime/registry.cpp
      ${AUDIOCPP_RUNTIME_OBJECTS}
  )
@@ -105,10 +102,10 @@ index b0ed050..f47a48c 100644
          COMMAND $<TARGET_FILE:audiocpp_espeak_pack> "${_espeak_build}/espeak-ng-data" "${_espeak_package}"
 diff --git a/include/engine/framework/core/llama_ggml_compat.h b/include/engine/framework/core/llama_ggml_compat.h
 new file mode 100644
-index 0000000..e87f01a
+index 0000000..55d0c4a
 --- /dev/null
 +++ b/include/engine/framework/core/llama_ggml_compat.h
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,208 @@
 +// SPDX-License-Identifier: AGPL-3.0-only
 +// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 +//
@@ -304,7 +301,6 @@ index 0000000..e87f01a
 +    int replicate_depth_left = -1);
 +ggml_tensor * ggml_conv_3d_direct_f16(
 +    ggml_context *, ggml_tensor *, ggml_tensor *, int, int, int, int, int, int, int, int, int, int, int, int);
-+constexpr ggml_unary_op GGML_UNARY_OP_ROUND_BF16 = GGML_UNARY_OP_COUNT;
 +ggml_tensor * ggml_conv_2d_dw_sparse(ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *);
 +ggml_tensor * ggml_gru_scan(ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *, ggml_tensor *);
 +ggml_tensor * ggml_gru_cell_store(
@@ -320,10 +316,10 @@ index 0000000..e87f01a
 +#endif
 diff --git a/src/framework/core/llama_ggml_compat.cpp b/src/framework/core/llama_ggml_compat.cpp
 new file mode 100644
-index 0000000..d51dc3d
+index 0000000..244c4f3
 --- /dev/null
 +++ b/src/framework/core/llama_ggml_compat.cpp
-@@ -0,0 +1,463 @@
+@@ -0,0 +1,466 @@
 +// SPDX-License-Identifier: AGPL-3.0-only
 +// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 +
@@ -380,7 +376,10 @@ index 0000000..d51dc3d
 +}();
 +
 +ggml_tensor * ggml_diag_mask_inf(ggml_context * ctx, ggml_tensor * a, int n_past) {
-+    // -inf where column > n_past + row. ggml_fill takes only the shape of its input, so `a` lends it and no input is added.
++    // -inf where column > n_past + row. ggml_fill takes only the shape of its input, so `a` lends it.
++    if (n_past < 0 || a->ne[0] - n_past != a->ne[1]) {
++        missing("a causal mask that is not square");  // ggml_tri would abort the server
++    }
 +    const auto shape = [&](int64_t columns) { return ggml_view_2d(ctx, a, columns, a->ne[1], columns * a->nb[0], 0); };
 +    ggml_tensor * mask = ggml_tri(ctx, ggml_fill(ctx, shape(a->ne[0] - n_past), -INFINITY), GGML_TRI_TYPE_UPPER);
 +    if (n_past > 0) {

@@ -350,9 +350,10 @@ class PrebuiltScriptsTest(unittest.TestCase):
                          {**info, "server_sha256": hashlib.sha256(b"MZ signed").hexdigest()})
         with zipfile.ZipFile(self.dist / asset) as z:
             self.assertEqual(sorted(z.namelist()), [pb.INFO_NAME, "audiocpp_server.exe", "licenses/COPYING"])
-        (bundle / pb.INFO_NAME).write_text(json.dumps({"asset": "../x.zip"}))
-        with self.assertRaises(SystemExit):
-            _quiet(pb.main, argv)
+        for bad in ("../x.zip", "audio-x/../../y-bin-windows-x64-slim.zip", "audio-x\\..\\y-bin-windows-x64-slim.zip"):
+            (bundle / pb.INFO_NAME).write_text(json.dumps({"asset": bad}))
+            with self.assertRaises(SystemExit, msg=bad):
+                _quiet(pb.main, argv)
 
     def test_every_resolved_value_is_checked_before_use(self):
         """They end up in the command lines of later jobs, so the checks of the workflow run here on bad values."""

@@ -34,10 +34,10 @@ on:
 permissions:
   contents: read
 
-# A newer llama.cpp release makes a running automatic build useless. A build by hand is never cancelled.
+# Automatic runs wait for each other: resolve then sees what was published. Only the newest waiting run is kept.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'auto' }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   LLAMA_REPO: unslothai/llama.cpp
