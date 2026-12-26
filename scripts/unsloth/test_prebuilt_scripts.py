@@ -354,6 +354,22 @@ class PrebuiltScriptsTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             _quiet(pb.main, argv)
 
+    def test_every_resolved_value_is_checked_before_use(self):
+        """They end up in the command lines of later jobs, so the checks of the workflow run here on bad values."""
+        text = (HERE.parents[1] / ".github/workflows/unsloth-prebuilt-slim.yml").read_text(encoding="utf-8")
+        resolve = text.partition("        id: r\n")[2].partition("\n      - name:")[0]
+        checks = "\n".join(line.strip() for line in resolve.splitlines() if "SAFE='" in line or "=~" in line)
+        good = {"FULL": "v0.9.9-unsloth.2", "LT": "b13656-mix-4a00bd3", "UT": "v0.9.9",
+                "COMMIT": "a" * 40, "ESPEAK": "b" * 40, "TREE": "c" * 40}
+
+        def passes(values):
+            return subprocess.run(["bash", "-c", checks], env={**os.environ, **values}, capture_output=True).returncode == 0
+
+        self.assertTrue(passes(good))
+        for name in good:
+            for bad in ("", "x'; id; #", f"{good[name]}\nx'; id; #", "$(id)", "a b"):
+                self.assertFalse(passes({**good, name: bad}), (name, bad))
+
     def test_slim_build_job_gets_no_secret(self):
         text = (HERE.parents[1] / ".github/workflows/unsloth-prebuilt-slim.yml").read_text(encoding="utf-8")
         jobs = dict(re.findall(r"^  (\w+):\n((?:(?:    .*)?\n)+)", text.partition("\njobs:\n")[2], re.M))

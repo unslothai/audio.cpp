@@ -78,13 +78,15 @@ jobs:
           latest() { gh api "repos/$1/releases/latest" --jq .tag_name; }
           [ -n "$FULL" ] || FULL="$(latest "$GITHUB_REPOSITORY")"
           [ -n "$LT" ] || LT="$(latest "$LLAMA_REPO")"
-          for t in "$FULL" "$LT"; do printf '%s' "$t" | grep -qE "$SAFE" || { echo "refusing tag '$t'" >&2; exit 1; }; done
+          # [[ ]] looks at the whole value; grep would accept one good line of several.
+          for t in "$FULL" "$LT"; do [[ "$t" =~ $SAFE ]] || { echo "refusing tag '$t'" >&2; exit 1; }; done
           gh release download "$FULL" --pattern audio-cpp-prebuilt-manifest.json --repo "$GITHUB_REPOSITORY"
           UT="$(jq -r .upstream_tag audio-cpp-prebuilt-manifest.json)"
           COMMIT="$(jq -r .source_commit audio-cpp-prebuilt-manifest.json)"
           ESPEAK="$(jq -r 'first(.artifacts[] | .espeak_ng.commit // empty)' audio-cpp-prebuilt-manifest.json)"
           TREE="$(gh release download "$LT" --repo "$LLAMA_REPO" --pattern llama-prebuilt-manifest.json --output - | jq -r '.ggml_tree // empty')"
-          for h in "$COMMIT" "$ESPEAK" "$TREE"; do printf '%s' "$h" | grep -qE '^[0-9a-f]{40}$' || { echo "refusing: '$h' is not a commit or tree id ($FULL, $LT)" >&2; exit 1; }; done
+          [[ "$UT" =~ $SAFE ]] || { echo "refusing upstream tag '$UT'" >&2; exit 1; }
+          for h in "$COMMIT" "$ESPEAK" "$TREE"; do [[ "$h" =~ ^[0-9a-f]{40}$ ]] || { echo "refusing: '$h' is not a commit or tree id ($FULL, $LT)" >&2; exit 1; }; done
 
           TAG="${FULL}-slim-${TREE:0:12}"
           BUILD=true
