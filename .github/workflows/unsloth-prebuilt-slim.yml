@@ -266,6 +266,8 @@ jobs:
   sign:
     name: Sign windows/${{ matrix.arch }}
     needs: [resolve, build]
+    # A Mac job that runs into its time limit counts as cancelled, which continue-on-error does not cover. Without the Windows files this job fails.
+    if: ${{ !cancelled() && needs.resolve.outputs.build == 'true' }}
     runs-on: windows-2022
     timeout-minutes: 30
     environment: release-signing
@@ -325,6 +327,7 @@ jobs:
   assemble:
     name: Assemble metadata + publish
     needs: [resolve, build, sign]
+    if: ${{ !cancelled() && needs.sign.result == 'success' }}
     runs-on: ubuntu-22.04-arm
     # An automatic run and one started by hand can build the same pair: one publishes at a time.
     concurrency: { group: "slim-publish-${{ needs.resolve.outputs.tag }}", cancel-in-progress: false }
