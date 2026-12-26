@@ -126,7 +126,7 @@ jobs:
     if: needs.resolve.outputs.build == 'true'
     runs-on: ${{ matrix.runner }}
     # The Mac steps have shorter limits: a step out of time fails its job, which continue-on-error covers; a job out of time is cancelled and stops the release.
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.os == 'macos' && 120 || 90 }}
     continue-on-error: ${{ matrix.os == 'macos' }}
     strategy:
       fail-fast: false
@@ -158,6 +158,7 @@ jobs:
         with: { name: "audio-source-${{ needs.resolve.outputs.tag }}" }
 
       - name: Unpack it beside the paired llama.cpp source and CPU package
+        timeout-minutes: ${{ matrix.os == 'macos' && 10 || 90 }}
         env:
           GH_TOKEN: ${{ github.token }}  # not for the whole job: the later steps run foreign code
         run: |
@@ -252,6 +253,7 @@ jobs:
         with: { path: smoke-models, key: "${{ env.SMOKE_MODELS_KEY }}", enableCrossOsArchive: true }
 
       - name: Validate on the paired llama.cpp package (Kokoro + Moonshine)
+        timeout-minutes: ${{ matrix.os == 'macos' && 15 || 90 }}
         run: |
           set -eux
           python tooling/scripts/unsloth/validate_bundle.py --bundle "dist/$ASSET" --ggml-dir llama_cpu \
