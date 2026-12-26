@@ -109,6 +109,25 @@ def unpack(bundle: Path, work: Path) -> Path:
     return dest
 
 
+def wire_ggml(root: Path, llama_dir: Path) -> set[str]:
+    """Copy the llama.cpp package's ggml beside the server, as Studio does, and check the pairing.
+    Returns the names copied: the closure check leaves them out, as that package has its own gate."""
+    info = json.loads((root / INFO_NAME).read_text(encoding="utf-8"))
+    own = sorted(p.name for p in root.iterdir() if re.match(r"^(lib)?ggml", p.name, re.I))
+    (fail if own else ok)(f"the bundle carries no ggml of its own{': ' + ', '.join(own) if own else ''}")
+    added = set()
+    for p in sorted(llama_dir.iterdir()):
+        if re.match(r"^(lib(ggml|omp)|ggml.*\.dll$)", p.name, re.I) and not (root / p.name).exists():
+            shutil.copy2(p, root / p.name, follow_symlinks=True)
+            added.add(p.name)
+    wanted = info.get("requires_ggml_sonames") or []
+    missing = [n for n in wanted if not (root / n).is_file()]
+    (fail if missing or not wanted else ok)(
+        f"llama.cpp {info.get('requires_llama_tag')} provides {', '.join(wanted)}"
+        + (f" (missing {', '.join(missing)})" if missing else ""))
+    return added
+
+
 def check_layout(root: Path, server: Path, asset: str | None) -> dict:
     info: dict = {}
     if not server.is_file():
@@ -150,13 +169,15 @@ def _is_elf(p: Path) -> bool:
         return False
 
 
-def closure_linux(root: Path, lean_cuda: int | None, max_glibc: str | None, lib_path: list[str]) -> None:
+def closure_linux(root: Path, lean_cuda: int | None, max_glibc: str | None, lib_path: list[str],
+                  skip: set[str] = frozenset()) -> None:
     allowed = [re.compile(r"^libcuda\.so\.1$")]
     if lean_cuda is not None:
         n = lean_cuda
         allowed += [re.compile(rf"^libcudart\.so\.{n}$"), re.compile(rf"^libcublas\.so\.{n}$"),
                     re.compile(rf"^libcublasLt\.so\.{n}$")]
-    elves = [p for p in sorted(root.rglob("*")) if p.is_file() and not p.is_symlink() and _is_elf(p)]
+    elves = [p for p in sorted(root.rglob("*"))
+             if p.is_file() and not p.is_symlink() and p.name not in skip and _is_elf(p)]
     env = dict(os.environ)
     env["LD_LIBRARY_PATH"] = os.pathsep.join([str(root), *lib_path, env.get("LD_LIBRARY_PATH", "")])
     needed_all: dict[str, set[str]] = {}
@@ -201,8 +222,10 @@ def closure_linux(root: Path, lean_cuda: int | None, max_glibc: str | None, lib_
     ok(f"closure checked over {len(elves)} ELF file(s)")
 
 
-def closure_macos(root: Path) -> None:
+def closure_macos(root: Path, skip: set[str] = frozenset()) -> None:
     for p in sorted(root.rglob("*")):
+        if p.name in skip:
+            continue
         if not p.is_file() or p.suffix not in ("", ".dylib", ".so") or p.name.endswith(".bin"):
             continue
         out = _run(["otool", "-L", str(p)])
@@ -266,11 +289,11 @@ def _pe_imports(path: Path) -> list[str]:
     return names
 
 
-def closure_windows(root: Path) -> None:
+def closure_windows(root: Path, skip: set[str] = frozenset()) -> None:
     system32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
     present = {p.name.lower() for p in root.iterdir() if p.is_file()}
     for p in sorted(root.glob("*")):
-        if p.suffix.lower() not in (".exe", ".dll"):
+        if p.suffix.lower() not in (".exe", ".dll") or p.name in skip:
             continue
         for dll in _pe_imports(p):
             low = dll.lower()
@@ -533,6 +556,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-glibc", help="newest GLIBC_ symbol version allowed, e.g. 2.35 (Linux)")
     ap.add_argument("--lib-path", action="append", default=[],
                     help="extra loader dir, e.g. torch's nvidia/*/lib (repeatable)")
+    ap.add_argument("--ggml-dir", help="slim bundle: the unpacked llama.cpp package it runs on")
     ap.add_argument("--no-run", action="store_true", help="static checks only (no device for this build)")
     ap.add_argument("--smoke", action="store_true", help="Kokoro TTS + Moonshine STT through the HTTP server")
     ap.add_argument("--backend", default="cpu", help="server config backend for --smoke")
@@ -548,18 +572,21 @@ def main(argv: list[str] | None = None) -> int:
     work = Path(tempfile.mkdtemp(prefix="acpp-validate-"))
     try:
         root = unpack(bundle, work)
+        if a.ggml_dir and root == bundle:  # wire_ggml adds files: not to the caller's directory
+            root = Path(shutil.copytree(bundle, work / "bundle"))
         name = "audiocpp_server.exe" if os.name == "nt" else "audiocpp_server"
         server = root / name
         print(f"== {bundle.name}")
         info = check_layout(root, server, None if bundle.is_dir() else bundle.name)
         if not server.is_file():
             return 1
+        paired = wire_ggml(root, Path(a.ggml_dir).resolve()) if a.ggml_dir else set()
         if sys.platform.startswith("linux"):
-            closure_linux(root, a.lean_cuda, a.max_glibc, a.lib_path)
+            closure_linux(root, a.lean_cuda, a.max_glibc, a.lib_path, paired)
         elif sys.platform == "darwin":
-            closure_macos(root)
+            closure_macos(root, paired)
         else:
-            closure_windows(root)
+            closure_windows(root, paired)
         home = work / "home"
         home.mkdir()
         env = loader_env(root, a.lib_path, home)

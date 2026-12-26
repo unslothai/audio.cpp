@@ -16,6 +16,8 @@ Modes:
                       unpacked bundle reads as the same backend. Archive to
                       audio-<tag>-bin-<os>-<arch>-<accel>.{tar.gz,zip}.
 
+  --repack DIR        Zip an unpacked Windows bundle again after signing.
+
   --cudart-dir DIR    Windows only: zip the CUDA runtime DLLs of one CUDA line
                       into audio-<tag>-cudart-windows-<arch>-<accel>.zip, the
                       companion Studio downloads unless torch ships the line.
@@ -77,6 +79,10 @@ STUDIO_PROTOCOL = {
     },
 }
 
+# How a slim bundle names the llama.cpp package it runs on; same keys as whisper.cpp's, so Studio needs one mechanism.
+PAIRING_KEYS = ("install_kind", "requires_llama_tag", "requires_ggml_tree", "requires_ggml_commit",
+                "requires_ggml_version", "requires_ggml_sonames", "full_release")
+
 BUNDLE_RE = re.compile(
     r"^audio-(?P<tag>.+)-bin-(?P<os>ubuntu|windows|macos)-(?P<arch>x64|arm64)-"
     r"(?P<accel>[A-Za-z0-9._-]+)\.(?P<ext>tar\.gz|zip)$"
@@ -127,9 +133,9 @@ def sha256_file(path: Path) -> str:
 
 def backend_for(os_name: str, arch: str, accel: str) -> str:
     """The backend Studio launches the bundle with; mirrors the installer's _backend_of."""
-    if os_name == "macos" and arch == "x64":
+    if os_name == "macos" and arch == "x64" and accel != "slim":
         return "cpu"  # the Intel slice keeps the -metal name but is built with Metal off
-    for b in ("metal", "cuda", "vulkan"):
+    for b in ("metal", "cuda", "vulkan", "slim"):
         if accel.startswith(b):
             return b
     return "cpu"
@@ -144,6 +150,52 @@ def _server_name(os_name: str) -> str:
 
 def _elf_needed(path: Path) -> list[str]:
     return re.findall(r"\(NEEDED\)[^\[]*\[([^\]]+)\]", _run(["readelf", "-d", str(path)]))
+
+
+def slim_pairing(os_name: str, stage: Path, llama_dir: Path, tag: str, tree: str, ggml_version: str) -> dict:
+    """Sonames the server needs from the llama.cpp package, plus the OpenMP runtime ggml-base loads from it.
+
+    As in whisper.cpp's slim bundles, that is the CPU package's libomp; Studio drops it for a package without one."""
+    server = stage / _server_name(os_name)
+    if os_name == "windows":
+        from validate_bundle import _pe_imports as needs
+    else:
+        needs = _macho_refs if os_name == "macos" else _elf_needed
+    here = {p.name.lower() if os_name == "windows" else p.name: p.name for p in llama_dir.iterdir()}
+    fold = str.lower if os_name == "windows" else str
+    # A runtime the bundle brings along (libgomp) is not asked of the package: not every one carries it.
+    direct = [here[fold(n)] for n in needs(server) if fold(n) in here and not (stage / n).exists()]
+    base = next((n for n in direct if "ggml-base" in n), None)
+    if base is None:
+        die(f"{server.name} does not link the ggml of {llama_dir}; it needs {', '.join(needs(server))}")
+    openmp = [here[fold(n)] for n in needs((llama_dir / base).resolve())
+              if fold(n) in here and n.lower().startswith("libomp")]
+    if os_name == "macos":  # one dylib per backend, all linked by libggml
+        seen = list(direct)
+        for name in seen:
+            seen += [n for n in needs((llama_dir / name).resolve()) if n in here and n not in seen]
+        direct = seen
+    return {
+        "install_kind": "slim",
+        "requires_llama_tag": tag,
+        "requires_ggml_tree": tree,
+        "requires_ggml_commit": tag.rpartition("-mix-")[2] if "-mix-" in tag else None,
+        "requires_ggml_version": ggml_version,
+        "requires_ggml_sonames": sorted({*direct, *openmp}),
+    }
+
+
+def ggml_version_of(ggml_dir: Path) -> str:
+    text = (ggml_dir / "CMakeLists.txt").read_text(encoding="utf-8")
+    parts = re.findall(r"^set\(GGML_VERSION_(?:MAJOR|MINOR|PATCH) (\d+)\)", text, re.M)
+    if len(parts) != 3:
+        die(f"no GGML_VERSION in {ggml_dir / 'CMakeLists.txt'}")
+    return ".".join(parts)
+
+
+def _macho_refs(path: Path) -> list[str]:
+    refs = re.findall(r"^\s+(\S+)\s+\(", _run(["otool", "-L", str(path)]), re.M)
+    return [os.path.basename(n) for n in refs if not n.startswith(("/usr/lib/", "/System/"))]
 
 
 def _macho_local(path: Path, bin_dir: Path) -> list[str]:
@@ -178,7 +230,7 @@ def _host_library(name: str) -> Path | None:
     return None
 
 
-def curate(os_name: str, bin_dir: Path, stage: Path) -> list[str]:
+def curate(os_name: str, bin_dir: Path, stage: Path, slim: bool = False) -> list[str]:
     """Copy the server, its local library closure and the eSpeak data into stage."""
     server = _server_name(os_name)
     if not (bin_dir / server).is_file():
@@ -188,7 +240,20 @@ def curate(os_name: str, bin_dir: Path, stage: Path) -> list[str]:
     shutil.copy2(bin_dir / server, stage / server)
     shutil.copy2(bin_dir / ESPEAK_DATA, stage / ESPEAK_DATA)
 
-    if os_name == "linux":
+    if slim:
+        # Only the server: ggml and its OpenMP come from the llama.cpp package. The engine's own threads use the
+        # compiler's OpenMP (libgomp, or MSVC's vcomp140), which the bundle must carry.
+        if os_name == "linux" and any(n.startswith("libomp") for n in _elf_needed(stage / server)):
+            die("the server links LLVM's OpenMP, which llama.cpp's CUDA packages do not carry; build it with gcc")
+        if os_name == "linux" and LIBGOMP in _elf_needed(stage / server):
+            host = _host_library(LIBGOMP)
+            if host is None:
+                die(f"the server needs {LIBGOMP}, which this build host does not have")
+            shutil.copy2(host, stage / LIBGOMP)
+        for p in sorted(bin_dir.glob("*.dll")):
+            if re.match(r"^(vcruntime140|msvcp140|vcomp140)", p.name, re.I):
+                shutil.copy2(p, stage / p.name)
+    elif os_name == "linux":
         # Dynamically linked ggml (cpu-portable) plus its dlopen'd CPU variant
         # modules, which no NEEDED walk can see.
         roots = [stage / server]
@@ -404,6 +469,7 @@ def write_metadata(stage: Path, cfg: dict, asset: str, files: list[str], espeak:
         "license": "GPL-3.0-or-later (combined work: audio.cpp Apache-2.0 + static eSpeak-ng)",
         "files": files,
         "studio_protocol": STUDIO_PROTOCOL,
+        **(cfg.get("pairing") or {}),
     }
     (stage / INFO_NAME).write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
 
@@ -425,6 +491,9 @@ def write_metadata(stage: Path, cfg: dict, asset: str, files: list[str], espeak:
         f"source repo: {cfg['source_repo']}",
         f"built at (UTC): {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}",
     ]
+    if cfg.get("pairing"):
+        lines += [f"runs on the ggml of llama.cpp {info['requires_llama_tag']} (tree {info['requires_ggml_tree']}): "
+                  + ", ".join(info["requires_ggml_sonames"])]
     if cfg.get("server_version"):
         lines += ["", "audiocpp_server --version:", cfg["server_version"]]
     (stage / "BUILD_INFO.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -456,12 +525,12 @@ def _zip(stage: Path, out: Path) -> None:
                 z.writestr(zi, p.read_bytes())
 
 
-def _server_version(stage: Path, os_name: str) -> str | None:
+def _server_version(stage: Path, os_name: str, lib_dir: Path | None = None) -> str | None:
     """--version text when this host can run the bundle (not a CUDA build on a GPU-less runner)."""
     exe = stage / _server_name(os_name)
     env = dict(os.environ)
     var = {"windows": "PATH", "macos": "DYLD_LIBRARY_PATH"}.get(os_name, "LD_LIBRARY_PATH")
-    env[var] = os.pathsep.join([str(stage), env.get(var, "")])
+    env[var] = os.pathsep.join([str(stage), *([str(lib_dir.resolve())] if lib_dir else []), env.get(var, "")])
     try:
         r = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=60,
                            env=env, cwd=str(stage))
@@ -488,6 +557,10 @@ def do_package(a: argparse.Namespace) -> int:
         die(f"--espeak-commit must be a 40-hex commit, got {cfg['espeak_commit']!r}")
     if backend_for(cfg["os"], cfg["arch"], cfg["accel"]) == "cuda" and not cfg["runtime_line"]:
         die("CUDA bundles need --runtime-line (cuda12 / cuda13)")
+    slim = cfg["accel"] == "slim"
+    if slim and not (a.llama_dir and a.llama_ggml_dir and a.llama_tag
+                     and re.fullmatch(r"[0-9a-f]{40}", a.llama_ggml_tree or "")):
+        die("slim bundles need --llama-dir, --llama-ggml-dir, --llama-tag and a 40-hex --llama-ggml-tree")
     bin_dir, out_dir = Path(cfg["bin_dir"]), Path(cfg["out_dir"])
     out_dir.mkdir(parents=True, exist_ok=True)
     ext = ".zip" if cfg["os"] == "windows" else ".tar.gz"
@@ -498,10 +571,14 @@ def do_package(a: argparse.Namespace) -> int:
 
     stage = Path(tempfile.mkdtemp(prefix="acpp-stage-"))
     try:
-        files = curate(cfg["os"], bin_dir, stage)
+        files = curate(cfg["os"], bin_dir, stage, slim)
+        if slim:
+            cfg["pairing"] = slim_pairing(cfg["os"], stage, Path(a.llama_dir), a.llama_tag, a.llama_ggml_tree,
+                                          ggml_version_of(Path(a.llama_ggml_dir)))
+            cfg["pairing"]["full_release"] = a.full_release
         write_licenses(stage, cfg, espeak)
         if not a.no_run:
-            cfg["server_version"] = _server_version(stage, cfg["os"])
+            cfg["server_version"] = _server_version(stage, cfg["os"], Path(a.llama_dir) if slim else None)
         info = write_metadata(stage, cfg, asset, files, espeak)
         out = out_dir / asset
         (_zip if ext == ".zip" else _tar)(stage, out)
@@ -513,6 +590,23 @@ def do_package(a: argparse.Namespace) -> int:
                          indent=2))
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+    return 0
+
+
+def do_repack(a: argparse.Namespace) -> int:
+    stage = Path(a.repack)
+    if not a.out_dir or not (stage / INFO_NAME).is_file():
+        die(f"--repack needs --out-dir and an unpacked bundle with {INFO_NAME}")
+    info = json.loads((stage / INFO_NAME).read_text(encoding="utf-8"))
+    m = BUNDLE_RE.match(info.get("asset") or "")
+    if not m or m.group("os") != "windows":
+        die(f"--repack is for Windows bundles, not {info.get('asset')!r}")
+    info["server_sha256"] = sha256_file(stage / _server_name("windows"))
+    (stage / INFO_NAME).write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+    out = Path(a.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    _zip(stage, out / info["asset"])
+    print(f"wrote {out / info['asset']}")
     return 0
 
 
@@ -594,6 +688,7 @@ def do_aggregate(a: argparse.Namespace) -> int:
             "espeak_ng": info.get("espeak_ng"), "server_sha256": info.get("server_sha256"),
             "server_version": info.get("server_version"), "sha256": digest,
             "size": b.stat().st_size,
+            **{k: info[k] for k in PAIRING_KEYS if k in info},
         })
         sha_index[b.name] = {"kind": f"{m.group('os')}-{info['arch']}-{info['accel']}-bundle",
                              "repo": a.source_repo, "sha256": digest, "source_commit": a.commit,
@@ -636,6 +731,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--emit-espeak-source", action="store_true")
     ap.add_argument("--dist", help="aggregate: dir holding the built archives")
     ap.add_argument("--out", help="aggregate: dir for the sidecars (default --dist)")
+    ap.add_argument("--repack", help="unpacked Windows bundle to zip again after signing")
     ap.add_argument("--cudart-dir", help="Windows: dir holding one CUDA line's runtime DLLs")
     ap.add_argument("--bin-dir")
     ap.add_argument("--src-dir")
@@ -646,12 +742,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--source-repo", default="unslothai/audio.cpp")
     ap.add_argument("--os", choices=sorted(OS_TOKEN))
     ap.add_argument("--arch", choices=["x64", "arm64"])
-    ap.add_argument("--accel", help="cpu | cpu-portable | vulkan | cuda12 | cuda13 | metal")
+    ap.add_argument("--accel", help="cpu | cpu-portable | vulkan | cuda12 | cuda13 | metal | slim")
     ap.add_argument("--runtime-line", help="cuda12 | cuda13 for CUDA bundles")
     ap.add_argument("--cuda-toolkit", help="toolkit version built with, e.g. 12.8.1")
     ap.add_argument("--sms", help="CMAKE_CUDA_ARCHITECTURES as built")
     ap.add_argument("--min-os")
     ap.add_argument("--espeak-commit", help="eSpeak-ng commit of the tag the build fetched (40 hex)")
+    ap.add_argument("--llama-dir", help="slim: unpacked llama.cpp package the server runs on")
+    ap.add_argument("--llama-ggml-dir", help="slim: ggml/ of that package's source")
+    ap.add_argument("--full-release", help="slim: release of this repo whose source was built")
+    ap.add_argument("--llama-tag", help="slim: release tag of that package")
+    ap.add_argument("--llama-ggml-tree", help="slim: ggml_tree of that release's manifest (40 hex)")
     ap.add_argument("--no-run", action="store_true", help="do not run --version (GPU-less runner)")
     a = ap.parse_args(argv)
     if a.emit_espeak_source:
@@ -661,6 +762,8 @@ def main(argv: list[str] | None = None) -> int:
             if not getattr(a, req):
                 die(f"aggregate mode needs --{req.replace('_', '-')}")
         return do_aggregate(a)
+    if a.repack:
+        return do_repack(a)
     if a.cudart_dir:
         return do_cudart(a)
     return do_package(a)

@@ -1,0 +1,872 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e673bbd..ed0d37c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -445,7 +445,51 @@ if (NOT EXISTS "${AUDIOCPP_GGML_SOURCE_DIR}/CMakeLists.txt")
+     message(FATAL_ERROR "AUDIOCPP_GGML_SOURCE_DIR does not point to a ggml source tree: ${AUDIOCPP_GGML_SOURCE_DIR}")
+ endif()
+ message(STATUS "Using ggml source: ${AUDIOCPP_GGML_SOURCE_DIR}")
+-add_subdirectory("${AUDIOCPP_GGML_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/ggml")
++# Slim build: the server runs on the ggml libraries of a llama.cpp package and ships none of its own.
++# AUDIOCPP_GGML_SOURCE_DIR must be the ggml of that package's source. The libraries come from the unpacked package
++# (AUDIOCPP_LLAMA_RUNTIME_DIR, Linux) or are built here from that source, only to link against.
++option(AUDIOCPP_LLAMA_RUNTIME "Run on the ggml libraries of a llama.cpp package" OFF)
++set(AUDIOCPP_LLAMA_RUNTIME_DIR "" CACHE PATH "Slim build: unpacked llama.cpp package to link against")
++if (AUDIOCPP_LLAMA_RUNTIME)
++    if (ENGINE_ENABLE_CUDA OR ENGINE_ENABLE_HIP OR ENGINE_ENABLE_VULKAN OR ENGINE_ENABLE_METAL)
++        message(FATAL_ERROR "A slim build takes every backend from the llama.cpp package; build it without ENGINE_ENABLE_*")
++    endif()
++    if (AUDIOCPP_LLAMA_RUNTIME_DIR)
++        add_library(ggml INTERFACE)
++        add_library(ggml-base ALIAS ggml)
++        target_include_directories(ggml INTERFACE "${AUDIOCPP_GGML_SOURCE_DIR}/include")
++        file(GLOB AUDIOCPP_LLAMA_GGML "${AUDIOCPP_LLAMA_RUNTIME_DIR}/libggml.so.[0-9]"
++            "${AUDIOCPP_LLAMA_RUNTIME_DIR}/libggml-base.so.[0-9]")
++        list(LENGTH AUDIOCPP_LLAMA_GGML AUDIOCPP_LLAMA_GGML_COUNT)
++        if (NOT AUDIOCPP_LLAMA_GGML_COUNT EQUAL 2)
++            message(FATAL_ERROR "No libggml.so.N and libggml-base.so.N in ${AUDIOCPP_LLAMA_RUNTIME_DIR}")
++        endif()
++        target_link_libraries(ggml INTERFACE ${AUDIOCPP_LLAMA_GGML})
++        target_compile_definitions(ggml INTERFACE AUDIOCPP_LLAMA_RUNTIME=1 GGML_BACKEND_DL=1)
++    else()
++        set(BUILD_SHARED_LIBS ON)
++        set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
++        set(GGML_CPU_ALL_VARIANTS OFF CACHE BOOL "" FORCE)
++        set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
++        if (APPLE)
++            set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
++        endif()
++        # Beside the programs, where the eSpeak data packer finds them during the build.
++        set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
++        add_subdirectory("${AUDIOCPP_GGML_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/ggml")
++        unset(CMAKE_LIBRARY_OUTPUT_DIRECTORY)
++        set(BUILD_SHARED_LIBS OFF)
++        target_compile_definitions(ggml INTERFACE AUDIOCPP_LLAMA_RUNTIME=1)
++    endif()
++    set(AUDIOCPP_COMPAT_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/include/engine/framework/core/llama_ggml_compat.h")
++    if (MSVC)
++        target_compile_options(ggml INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:/FI${AUDIOCPP_COMPAT_HEADER}>")
++    else()
++        target_compile_options(ggml INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${AUDIOCPP_COMPAT_HEADER}>")
++    endif()
++else()
++    add_subdirectory("${AUDIOCPP_GGML_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/ggml")
++endif()
+ add_subdirectory(external/sentencepiece EXCLUDE_FROM_ALL)
+ 
+ add_compile_options(
+@@ -3745,6 +3789,16 @@ add_library(engine_runtime STATIC
+     src/framework/runtime/registry.cpp
+     ${AUDIOCPP_RUNTIME_OBJECTS}
+ )
++if (AUDIOCPP_LLAMA_RUNTIME)
++    target_sources(engine_runtime PRIVATE src/framework/core/llama_ggml_compat.cpp)
++    set_source_files_properties(src/framework/core/llama_ggml_compat.cpp PROPERTIES
++        INCLUDE_DIRECTORIES "${AUDIOCPP_GGML_SOURCE_DIR}/src")
++    set(AUDIOCPP_LLAMA_GGML_COMMIT "" CACHE STRING "Slim build: ggml_commit() of that llama.cpp package; another one is refused")
++    if (AUDIOCPP_LLAMA_GGML_COMMIT)
++        set_property(SOURCE src/framework/core/llama_ggml_compat.cpp APPEND PROPERTY COMPILE_DEFINITIONS
++            AUDIOCPP_LLAMA_GGML_COMMIT="${AUDIOCPP_LLAMA_GGML_COMMIT}")
++    endif()
++endif()
+ if (ENGINE_ENABLE_ANE AND ENGINE_ENABLE_METAL AND
+     (talkinghead IN_LIST AUDIOCPP_LINKED_MODELS OR ditto IN_LIST AUDIOCPP_LINKED_MODELS))
+     # TARGET_OBJECTS includes model code but does not propagate its link dependencies.
+diff --git a/app/common/build_info.cpp b/app/common/build_info.cpp
+index 1d30fb6..f3213aa 100644
+--- a/app/common/build_info.cpp
++++ b/app/common/build_info.cpp
+@@ -5,6 +5,11 @@
+ #include <ostream>
+ #include <string>
+ 
++#ifdef AUDIOCPP_LLAMA_RUNTIME  // the slim build has the backends of the llama.cpp package beside it
++#undef AUDIOCPP_BUILD_BACKENDS_STRING
++#define AUDIOCPP_BUILD_BACKENDS_STRING audiocpp_runtime_backends()
++#endif
++
+ namespace minitts::app {
+ namespace {
+ 
+diff --git a/cmake/espeak_static.cmake b/cmake/espeak_static.cmake
+index b0ed050..f47a48c 100644
+--- a/cmake/espeak_static.cmake
++++ b/cmake/espeak_static.cmake
+@@ -77,6 +77,10 @@ else()
+     add_executable(audiocpp_espeak_pack tools/espeak_data_pack.cpp src/framework/text/espeak_data.cpp)
+     target_include_directories(audiocpp_espeak_pack PRIVATE "${PROJECT_SOURCE_DIR}/include")
+     target_link_libraries(audiocpp_espeak_pack PRIVATE ggml-base)
++    if (AUDIOCPP_LLAMA_RUNTIME)
++        target_sources(audiocpp_espeak_pack PRIVATE src/framework/core/llama_ggml_compat.cpp)
++        target_link_libraries(audiocpp_espeak_pack PRIVATE ggml)
++    endif()
+     set(_espeak_package "${_espeak_root}/espeak-ng-data.bin")
+     add_custom_command(OUTPUT "${_espeak_package}"
+         COMMAND $<TARGET_FILE:audiocpp_espeak_pack> "${_espeak_build}/espeak-ng-data" "${_espeak_package}"
+diff --git a/include/engine/framework/core/llama_ggml_compat.h b/include/engine/framework/core/llama_ggml_compat.h
+new file mode 100644
+index 0000000..e87f01a
+--- /dev/null
++++ b/include/engine/framework/core/llama_ggml_compat.h
+@@ -0,0 +1,209 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
++//
++// Slim build (AUDIOCPP_LLAMA_RUNTIME): the ggml of a llama.cpp release takes the place of external/ggml.
++// It lacks some functions audio.cpp's own ggml added; they are built from standard ops here. The *_set_lowering
++// functions only pick a faster kernel there, so they do nothing. Included before every source of the engine.
++#pragma once
++
++#ifdef __cplusplus
++#include <ggml.h>
++#include <ggml-alloc.h>
++#include <ggml-backend.h>
++#include <ggml-cpu.h>
++#include <gguf.h>
++
++#include <cstdint>
++#include <cstdio>
++#include <string>
++#include <string_view>
++
++constexpr ggml_prec GGML_PREC_DEFAULT = GGML_PREC_UNDEFINED;
++
++inline void ggml_mul_mat_set_prec(ggml_tensor * a, ggml_prec prec) { ggml_prec_set_acc(a, prec); }
++inline void ggml_flash_attn_ext_set_prec(ggml_tensor * a, ggml_prec prec) { ggml_prec_set_acc(a, prec); }
++
++ggml_tensor * ggml_diag_mask_inf(ggml_context * ctx, ggml_tensor * a, int n_past);
++ggml_tensor * ggml_round_bf16(ggml_context * ctx, ggml_tensor * a);
++ggml_tensor * ggml_rope_interleaved_pairs(
++    ggml_context * ctx, ggml_tensor * even, ggml_tensor * odd, ggml_tensor * cos, ggml_tensor * sin);
++ggml_tensor * ggml_snake_1d(ggml_context * ctx, ggml_tensor * a, ggml_tensor * alpha);
++ggml_tensor * ggml_mul_mat_pack4(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b);
++ggml_tensor * ggml_mul_mat_acc(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b, ggml_tensor * acc);
++ggml_tensor * ggml_conv_1d_fast_1d_im2col(
++    ggml_context * ctx, ggml_tensor * a, ggml_tensor * b, int s0, int p0, int d0);
++ggml_tensor * ggml_flash_attn_ext_with_bias_mask(
++    ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * bias, ggml_tensor * mask,
++    float scale, float max_bias, float logit_softcap);
++ggml_tensor * ggml_sage_attn2(
++    ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, float scale, bool causal);
++void ggml_graph_set_n_nodes(ggml_cgraph * graph, int n_nodes);
++
++// llama.cpp's strided views refuse a source whose dim 0 is not contiguous (a transposed one). external/ggml makes the
++// view, and the engine sets the strides itself or reads elements that are contiguous after all.
++ggml_tensor * audiocpp_view(
++    ggml_context * ctx, ggml_tensor * a, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3, size_t nb1, size_t nb2,
++    size_t nb3, size_t offset);
++inline ggml_tensor * audiocpp_view_2d(
++    ggml_context * ctx, ggml_tensor * a, int64_t ne0, int64_t ne1, size_t nb1, size_t offset) {
++    return a->nb[0] == ggml_type_size(a->type)
++        ? ggml_view_2d(ctx, a, ne0, ne1, nb1, offset)
++        : audiocpp_view(ctx, a, ne0, ne1, 1, 1, nb1, nb1 * ne1, nb1 * ne1, offset);
++}
++inline ggml_tensor * audiocpp_view_3d(
++    ggml_context * ctx, ggml_tensor * a, int64_t ne0, int64_t ne1, int64_t ne2, size_t nb1, size_t nb2, size_t offset) {
++    return a->nb[0] == ggml_type_size(a->type)
++        ? ggml_view_3d(ctx, a, ne0, ne1, ne2, nb1, nb2, offset)
++        : audiocpp_view(ctx, a, ne0, ne1, ne2, 1, nb1, nb2, nb2 * ne2, offset);
++}
++inline ggml_tensor * audiocpp_view_4d(
++    ggml_context * ctx, ggml_tensor * a, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3, size_t nb1, size_t nb2,
++    size_t nb3, size_t offset) {
++    return a->nb[0] == ggml_type_size(a->type)
++        ? ggml_view_4d(ctx, a, ne0, ne1, ne2, ne3, nb1, nb2, nb3, offset)
++        : audiocpp_view(ctx, a, ne0, ne1, ne2, ne3, nb1, nb2, nb3, offset);
++}
++#define ggml_view_2d audiocpp_view_2d
++#define ggml_view_3d audiocpp_view_3d
++#define ggml_view_4d audiocpp_view_4d
++
++// Same call as external/ggml's; the llama.cpp ones take the number of state snapshots too.
++inline ggml_tensor * ggml_ssm_scan(
++    ggml_context * ctx, ggml_tensor * s, ggml_tensor * x, ggml_tensor * dt, ggml_tensor * A, ggml_tensor * B,
++    ggml_tensor * C, ggml_tensor * ids) {
++    return ggml_ssm_scan(ctx, s, x, dt, A, B, C, ids, 1);
++}
++inline ggml_tensor * ggml_gated_delta_net(
++    ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * g, ggml_tensor * beta,
++    ggml_tensor * state) {
++    // external/ggml: state [S * S * H, slots, sequences]; llama.cpp: [S, S, H, sequences] and the slots as a number.
++    GGML_ASSERT(state->ne[1] == 1);
++    state = ggml_reshape_4d(ctx, state, v->ne[0], v->ne[0], v->ne[1], v->ne[3]);
++    return ggml_gated_delta_net(ctx, q, k, v, g, beta, state, 1);
++}
++
++// Channels are ne[3].
++ggml_tensor * ggml_rms_norm_channels(ggml_context * ctx, ggml_tensor * a, ggml_tensor * gamma, float eps);
++ggml_tensor * ggml_rms_norm_channels_silu(ggml_context * ctx, ggml_tensor * a, ggml_tensor * gamma, float eps);
++ggml_tensor * ggml_rms_norm_channels_add_bias_silu(
++    ggml_context * ctx, ggml_tensor * a, ggml_tensor * bias, ggml_tensor * gamma, float eps);
++ggml_tensor * ggml_conv_3d_concat_pad_spatial_gemm_ex(
++    ggml_context * ctx, ggml_tensor * a, ggml_tensor * b, ggml_tensor * w, int lp0, int rp0, int lp1, int rp1,
++    int lp2, int rp2, ggml_type dst_type);
++
++// Hints that only pick a faster kernel in external/ggml. The result is the same without them.
++enum ggml_mul_mat_lowering { GGML_MUL_MAT_LOWERING_DEFAULT, GGML_MUL_MAT_LOWERING_CUDA_NVFP4_F16_ACTIVATION, GGML_MUL_MAT_LOWERING_CUDA_TILE_F16_ACCUM_OUTPUT, GGML_MUL_MAT_LOWERING_VULKAN_F32_INPUTS, GGML_MUL_MAT_LOWERING_METAL_F32_INPUTS, GGML_MUL_MAT_LOWERING_VULKAN_Q4_0_F32_INPUTS };
++inline void ggml_mul_mat_set_lowering(ggml_tensor *, ggml_mul_mat_lowering) {}
++enum ggml_concat_lowering { GGML_CONCAT_LOWERING_DEFAULT, GGML_CONCAT_LOWERING_CUDA_CONTIGUOUS_4D };
++inline void ggml_concat_set_lowering(ggml_tensor *, ggml_concat_lowering) {}
++enum ggml_cont_lowering { GGML_CONT_LOWERING_DEFAULT, GGML_CONT_LOWERING_CUDA_TILED };
++inline void ggml_cont_set_lowering(ggml_tensor *, ggml_cont_lowering) {}
++enum ggml_im2col_2d_lowering { GGML_IM2COL_2D_LOWERING_DEFAULT, GGML_IM2COL_2D_LOWERING_CUDA_N_K3_PAD1_X8, GGML_IM2COL_2D_LOWERING_CUDA_N_K3_NOPAD_X8, GGML_IM2COL_2D_LOWERING_CUDA_F32_K3_TILED, GGML_IM2COL_2D_LOWERING_METAL_TILED };
++inline void ggml_im2col_2d_set_lowering(ggml_tensor *, ggml_im2col_2d_lowering) {}
++enum ggml_im2col_3d_lowering { GGML_IM2COL_3D_LOWERING_DEFAULT, GGML_IM2COL_3D_LOWERING_CUDA_N1_K3_NOPAD_X8 };
++inline void ggml_im2col_3d_set_lowering(ggml_tensor *, ggml_im2col_3d_lowering) {}
++enum ggml_conv_2d_dw_lowering { GGML_CONV_2D_DW_LOWERING_DEFAULT, GGML_CONV_2D_DW_LOWERING_CUDA_ROWS };
++inline void ggml_conv_2d_dw_set_lowering(ggml_tensor *, ggml_conv_2d_dw_lowering) {}
++enum ggml_flash_attn_ext_lowering { GGML_FLASH_ATTN_EXT_LOWERING_DEFAULT, GGML_FLASH_ATTN_EXT_LOWERING_CUDA_TILE_128 };
++inline void ggml_flash_attn_ext_set_lowering(ggml_tensor *, ggml_flash_attn_ext_lowering) {}
++enum ggml_rms_norm_channels_lowering { GGML_RMS_NORM_CHANNELS_LOWERING_DEFAULT, GGML_RMS_NORM_CHANNELS_LOWERING_CUDA_COALESCED };
++inline void ggml_rms_norm_channels_set_lowering(ggml_tensor *, ggml_rms_norm_channels_lowering) {}
++enum ggml_conv_3d_concat_pad_spatial_gemm_lowering { GGML_CONV_3D_CONCAT_PAD_SPATIAL_GEMM_LOWERING_DEFAULT, GGML_CONV_3D_CONCAT_PAD_SPATIAL_GEMM_LOWERING_CUDA_C48, GGML_CONV_3D_CONCAT_PAD_SPATIAL_GEMM_LOWERING_CUDA_TILED_C48 };
++inline void ggml_conv_3d_concat_pad_spatial_gemm_set_lowering(ggml_tensor *, ggml_conv_3d_concat_pad_spatial_gemm_lowering) {}
++enum ggml_ssm_scan_lowering { GGML_SSM_SCAN_LOWERING_DEFAULT, GGML_SSM_SCAN_LOWERING_METAL_REGISTER16 };
++inline void ggml_ssm_scan_set_lowering(ggml_tensor *, ggml_ssm_scan_lowering) {}
++enum ggml_ssm_scan_fusion { GGML_SSM_SCAN_FUSION_NONE, GGML_SSM_SCAN_FUSION_GATE };
++inline void ggml_ssm_scan_set_fusion(ggml_tensor *, ggml_ssm_scan_fusion) {}
++enum ggml_ssm_conv_fusion { GGML_SSM_CONV_FUSION_NONE, GGML_SSM_CONV_FUSION_CAUSAL_PAD };
++inline void ggml_ssm_conv_set_fusion(ggml_tensor *, ggml_ssm_conv_fusion) {}
++inline void ggml_conv_2d_direct_set_cuda_implicit(ggml_tensor *) {}
++inline void ggml_conv_2d_direct_set_metal_implicit(ggml_context *, ggml_tensor *) {}
++inline void ggml_conv_3d_direct_set_cuda_implicit(ggml_tensor *) {}
++inline void ggml_conv_3d_direct_set_metal_implicit(ggml_tensor *) {}
++
++ggml_tensor * ggml_affine(ggml_context * ctx, ggml_tensor * x, ggml_tensor * scale, ggml_tensor * bias, int axis);
++ggml_tensor * ggml_rsqrt_compat(ggml_context * ctx, ggml_tensor * a);
++// llama.cpp has no reciprocal root, so the sources keep external/ggml's call and get it as a division here.
++constexpr ggml_unary_op GGML_UNARY_OP_RSQRT = GGML_UNARY_OP_COUNT;  // not an operation of its own
++inline ggml_tensor * audiocpp_unary(ggml_context * ctx, ggml_tensor * a, ggml_unary_op op) {
++    return op == GGML_UNARY_OP_RSQRT ? ggml_rsqrt_compat(ctx, a) : ggml_unary(ctx, a, op);
++}
++#define ggml_unary audiocpp_unary
++inline ggml_tensor * ggml_gelu_erf_approx(ggml_context * ctx, ggml_tensor * a) { return ggml_gelu_erf(ctx, a); }
++ggml_tensor * ggml_flash_attn_f16_head40(
++    ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, float scale);
++ggml_tensor * ggml_mul_mat_f16(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b);
++ggml_tensor * ggml_ssm_conv_causal_silu(ggml_context * ctx, ggml_tensor * x, ggml_tensor * w, ggml_tensor * bias);
++ggml_tensor * ggml_ssm_scan_mamba1(
++    ggml_context * ctx, ggml_tensor * state, ggml_tensor * x, ggml_tensor * projected, ggml_tensor * A,
++    ggml_tensor * ids, ggml_tensor * dt_w, ggml_tensor * dt_bias, ggml_tensor * D, ggml_tensor * gate);
++ggml_cgraph * ggml_graph_slice(ggml_context * ctx, ggml_cgraph * graph, int begin, int end);
++
++inline ggml_backend_t ggml_backend_dev_init_with_impl(
++    ggml_backend_dev_t device, const char * impl, const char * params) {
++    const bool standard = impl == nullptr || *impl == 0 || std::string_view(impl) == "default";
++    return standard ? ggml_backend_dev_init(device, params) : nullptr;
++}
++
++using ggml_backend_region_callback = ggml_status (*)(ggml_backend_t backend, ggml_cgraph * region, void * user_data);
++struct ggml_backend_graph_region {
++    ggml_tensor * const * nodes;
++    size_t n_nodes;
++    ggml_tensor * const * outputs;
++    size_t n_outputs;
++    ggml_tensor * const * deferred_eval;
++    size_t n_deferred_eval;
++    ggml_backend_region_callback compute;
++    void * user_data;
++};
++bool ggml_backend_sched_set_regions(ggml_backend_sched_t, const ggml_backend_graph_region * regions, size_t count);
++
++// Looked up by name; llama.cpp's backends fuse on their own and do not export it.
++enum ggml_backend_graph_fusion {
++    GGML_BACKEND_GRAPH_FUSION_NORM_AFFINE          = 1u << 0,
++    GGML_BACKEND_GRAPH_FUSION_BIAS_ACTIVATION      = 1u << 1,
++    GGML_BACKEND_GRAPH_FUSION_GATED_RESIDUAL       = 1u << 2,
++    GGML_BACKEND_GRAPH_FUSION_RMS_NORM_VISION_ROPE = 1u << 3,
++    GGML_BACKEND_GRAPH_FUSION_BIAS_GELU_ERF        = 1u << 4,
++};
++using ggml_backend_set_graph_fusions_t = uint32_t (*)(ggml_backend_t backend, ggml_cgraph * graph, uint32_t mask);
++
++ggml_tensor * ggml_rms_norm_channels_silu_f16(ggml_context * ctx, ggml_tensor * a, ggml_tensor * gamma, float eps);
++
++// The backends of the llama.cpp package beside the server, as `--version` names them ("cpu,cuda").
++std::string audiocpp_runtime_backends();
++
++// Read through a buffer. Refuses a file with audio.cpp's own weight types, whose ids mean something else here.
++gguf_context * audiocpp_gguf_init_from_file(const char * path, gguf_init_params params);
++gguf_context * audiocpp_gguf_init_from_file_ptr(std::FILE * file, gguf_init_params params);
++#define gguf_init_from_file audiocpp_gguf_init_from_file
++#define gguf_init_from_file_ptr audiocpp_gguf_init_from_file_ptr
++
++// No equivalent: these fail with a clear error when a model asks for them.
++constexpr ggml_type GGML_TYPE_FP8_E4M3 = GGML_TYPE_COUNT;  // one scale per 128 weights; llama.cpp's F8_E4M3 has none
++constexpr ggml_type GGML_TYPE_I8_S = GGML_TYPE_COUNT;
++constexpr ggml_type GGML_TYPE_I2_S = GGML_TYPE_COUNT;
++constexpr ggml_type GGML_TYPE_TQ2_1 = GGML_TYPE_COUNT;
++void ggml_norm_set_cuda_f16(ggml_tensor *);
++void ggml_group_norm_set_cuda_affine_f16(ggml_tensor *, ggml_tensor *, ggml_tensor *);
++void ggml_conv_2d_direct_set_cudnn(ggml_tensor *);
++void ggml_conv_2d_direct_set_cudnn_bias(ggml_tensor *, ggml_tensor *);
++void ggml_conv_3d_direct_set_cudnn(
++    ggml_tensor *, ggml_tensor * bias = nullptr, bool round_bf16 = false, bool prepacked_weights = false,
++    int replicate_depth_left = -1);
++ggml_tensor * ggml_conv_3d_direct_f16(
++    ggml_context *, ggml_tensor *, ggml_tensor *, int, int, int, int, int, int, int, int, int, int, int, int);
++constexpr ggml_unary_op GGML_UNARY_OP_ROUND_BF16 = GGML_UNARY_OP_COUNT;
++ggml_tensor * ggml_conv_2d_dw_sparse(ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *);
++ggml_tensor * ggml_gru_scan(ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *, ggml_tensor *);
++ggml_tensor * ggml_gru_cell_store(
++    ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *, ggml_tensor *, ggml_tensor *, int64_t);
++ggml_tensor * ggml_add_scaled(ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *);
++ggml_tensor * ggml_rms_norm_scaled(ggml_context *, ggml_tensor *, ggml_tensor *, float);
++ggml_tensor * ggml_mul_mat_add(ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *);
++ggml_tensor * ggml_mul_mat_add_relu(ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *);
++ggml_tensor * ggml_im2col_asym(
++    ggml_context *, ggml_tensor *, ggml_tensor *, int, int, int, int, int, int, int, bool, ggml_type);
++ggml_tensor * ggml_convrot_linear(
++    ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *, ggml_tensor *, int);
++#endif
+diff --git a/src/framework/core/llama_ggml_compat.cpp b/src/framework/core/llama_ggml_compat.cpp
+new file mode 100644
+index 0000000..1bcd7f8
+--- /dev/null
++++ b/src/framework/core/llama_ggml_compat.cpp
+@@ -0,0 +1,463 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
++
++#include "engine/framework/core/llama_ggml_compat.h"
++
++#include "ggml-impl.h"  // struct ggml_cgraph; the slim build pairs with exactly one ggml tree
++
++#include <algorithm>
++#include <cerrno>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <memory>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++namespace {
++
++// Unsloth Studio looks for "shared llama.cpp runtime" and starts such a model on the full package.
++[[noreturn]] void missing(const char * what) {
++    throw std::runtime_error(
++        std::string("this model needs ") + what + ", which the shared llama.cpp runtime does not have");
++}
++
++ggml_tensor * contiguous(ggml_context * ctx, ggml_tensor * a) {
++    return ggml_is_contiguous(a) ? a : ggml_cont(ctx, a);
++}
++
++// llama.cpp's CUDA flash attention takes the query in F32 only.
++ggml_tensor * flash_attn_f16(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, float scale) {
++    q = q->type == GGML_TYPE_F32 ? q : ggml_cast(ctx, q, GGML_TYPE_F32);
++    return ggml_cast(ctx, ggml_flash_attn_ext(ctx, q, k, v, nullptr, scale, 0.0F, 0.0F), GGML_TYPE_F16);
++}
++
++}  // namespace
++
++// The installer pairs by the ggml tree of the llama.cpp package. This catches files that were swapped afterwards: ggml's
++// structs are part of the binary, so another build must stop here and not read them wrongly.
++static const bool runtime_fits = [] {
++    const bool layout = ggml_tensor_overhead() == 32 + sizeof(ggml_tensor);  // 32: ggml_object
++#ifdef AUDIOCPP_LLAMA_GGML_COMMIT
++    const bool build = std::strcmp(ggml_commit(), AUDIOCPP_LLAMA_GGML_COMMIT) == 0;
++#else
++    const bool build = true;
++#endif
++    if (!layout || !build) {
++        std::fprintf(stderr, "error: this audio.cpp belongs to another llama.cpp package (found ggml %s, commit %s)\n",
++            ggml_version(), ggml_commit());
++        std::exit(3);
++    }
++    return true;
++}();
++
++ggml_tensor * ggml_diag_mask_inf(ggml_context * ctx, ggml_tensor * a, int n_past) {
++    // -inf where column > n_past + row. ggml_fill takes only the shape of its input, so `a` lends it and no input is added.
++    const auto shape = [&](int64_t columns) { return ggml_view_2d(ctx, a, columns, a->ne[1], columns * a->nb[0], 0); };
++    ggml_tensor * mask = ggml_tri(ctx, ggml_fill(ctx, shape(a->ne[0] - n_past), -INFINITY), GGML_TRI_TYPE_UPPER);
++    if (n_past > 0) {
++        mask = ggml_concat(ctx, ggml_fill(ctx, shape(n_past), 0.0F), mask, 0);
++    }
++    return ggml_add(ctx, a, mask);
++}
++
++ggml_tensor * audiocpp_view(
++    ggml_context * ctx, ggml_tensor * a, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3, size_t nb1, size_t nb2,
++    size_t nb3, size_t offset) {
++    ggml_tensor * view = ggml_view_1d(ctx, a, 1, offset);
++    view->ne[0] = ne0; view->ne[1] = ne1; view->ne[2] = ne2; view->ne[3] = ne3;
++    view->nb[1] = nb1; view->nb[2] = nb2; view->nb[3] = nb3;
++    GGML_ASSERT(view->view_offs + ggml_nbytes(view) <= ggml_nbytes(view->view_src));
++    return view;
++}
++
++ggml_tensor * ggml_round_bf16(ggml_context * ctx, ggml_tensor * a) {
++    if (a->type != GGML_TYPE_BF16) {
++        a = ggml_cast(ctx, a->type == GGML_TYPE_F32 ? a : ggml_cast(ctx, a, GGML_TYPE_F32), GGML_TYPE_BF16);
++    }
++    return ggml_cast(ctx, a, GGML_TYPE_F32);
++}
++
++ggml_tensor * ggml_rope_interleaved_pairs(
++    ggml_context * ctx, ggml_tensor * even, ggml_tensor * odd, ggml_tensor * cos, ggml_tensor * sin) {
++    const ggml_type type = even->type;
++    if (type != GGML_TYPE_F32) {
++        even = ggml_cast(ctx, even, GGML_TYPE_F32);
++        odd = ggml_cast(ctx, odd, GGML_TYPE_F32);
++    }
++    ggml_tensor * out = ggml_concat(
++        ctx,
++        ggml_sub(ctx, ggml_mul(ctx, even, cos), ggml_mul(ctx, odd, sin)),
++        ggml_add(ctx, ggml_mul(ctx, odd, cos), ggml_mul(ctx, even, sin)),
++        0);
++    return type == GGML_TYPE_F32 ? out : ggml_cast(ctx, out, type);
++}
++
++ggml_tensor * ggml_snake_1d(ggml_context * ctx, ggml_tensor * a, ggml_tensor * alpha) {
++    // x + sin(alpha x)^2 / alpha, in the order llama.cpp's backends fuse into one kernel.
++    ggml_tensor * squared = ggml_sqr(ctx, ggml_sin(ctx, ggml_mul(ctx, a, alpha)));
++#ifdef __APPLE__  // Metal wants the five operations right after each other, and takes the division
++    return ggml_add(ctx, a, ggml_div(ctx, squared, alpha));
++#else
++    return ggml_add(ctx, a, ggml_mul(ctx, squared, ggml_div(ctx, ggml_fill(ctx, alpha, 1.0F), alpha)));
++#endif
++}
++
++ggml_tensor * ggml_mul_mat_pack4(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b) {
++    return ggml_mul_mat(ctx, a, b);
++}
++
++ggml_tensor * ggml_mul_mat_acc(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b, ggml_tensor * acc) {
++    return ggml_add_inplace(ctx, acc, ggml_mul_mat(ctx, a, b));
++}
++
++ggml_tensor * ggml_conv_1d_fast_1d_im2col(
++    ggml_context * ctx, ggml_tensor * a, ggml_tensor * b, int s0, int p0, int d0) {
++    ggml_tensor * im2col = ggml_im2col(ctx, a, b, s0, 0, p0, 0, d0, 0, false, a->type);
++    ggml_tensor * out = ggml_mul_mat(
++        ctx,
++        ggml_reshape_2d(ctx, im2col, im2col->ne[0], im2col->ne[2] * im2col->ne[1]),
++        ggml_reshape_2d(ctx, a, a->ne[0] * a->ne[1], a->ne[2]));
++    return ggml_reshape_3d(ctx, out, im2col->ne[1], a->ne[2], im2col->ne[2]);
++}
++
++ggml_tensor * ggml_flash_attn_ext_with_bias_mask(
++    ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * bias, ggml_tensor * mask,
++    float scale, float max_bias, float logit_softcap) {
++    // Flash attention scales only QK, so the bias is scaled before it joins the mask.
++    ggml_tensor * all = ggml_scale(ctx, contiguous(ctx, bias), scale);
++    if (mask != nullptr) {
++        if (!ggml_are_same_shape(mask, all)) {
++            mask = ggml_repeat(ctx, mask, all);
++        }
++        all = ggml_add(ctx, all, mask);
++    }
++    all = contiguous(ctx, all);
++    if (all->type != GGML_TYPE_F16) {
++        all = ggml_cast(ctx, all, GGML_TYPE_F16);
++    }
++    return ggml_flash_attn_ext(ctx, q, k, v, all, scale, max_bias, logit_softcap);
++}
++
++ggml_tensor * ggml_sage_attn2(
++    ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, float scale, bool causal) {
++    if (causal) {
++        missing("causal SageAttention");
++    }
++    return flash_attn_f16(ctx, q, k, v, scale);
++}
++
++void ggml_graph_set_n_nodes(ggml_cgraph * graph, int n_nodes) {
++    GGML_ASSERT(n_nodes >= 0 && n_nodes <= graph->n_nodes);
++    graph->n_nodes = n_nodes;
++}
++
++ggml_tensor * ggml_rms_norm_channels(ggml_context * ctx, ggml_tensor * a, ggml_tensor * gamma, float eps) {
++    if (a->type != GGML_TYPE_F32) {
++        a = ggml_cast(ctx, a, GGML_TYPE_F32);
++    }
++    ggml_tensor * x = ggml_cont(ctx, ggml_permute(ctx, a, 1, 2, 3, 0));  // [C, W, H, T]
++    x = ggml_mul(ctx, ggml_rms_norm(ctx, x, eps), ggml_reshape_1d(ctx, gamma, ggml_nelements(gamma)));
++    return ggml_cont(ctx, ggml_permute(ctx, x, 3, 0, 1, 2));
++}
++
++ggml_tensor * ggml_rms_norm_channels_silu(ggml_context * ctx, ggml_tensor * a, ggml_tensor * gamma, float eps) {
++    return ggml_silu(ctx, ggml_rms_norm_channels(ctx, a, gamma, eps));
++}
++
++ggml_tensor * ggml_rms_norm_channels_silu_f16(ggml_context * ctx, ggml_tensor * a, ggml_tensor * gamma, float eps) {
++    return ggml_cast(ctx, ggml_rms_norm_channels_silu(ctx, a, gamma, eps), GGML_TYPE_F16);
++}
++
++ggml_tensor * ggml_rms_norm_channels_add_bias_silu(
++    ggml_context * ctx, ggml_tensor * a, ggml_tensor * bias, ggml_tensor * gamma, float eps) {
++    ggml_tensor * x = a->type == GGML_TYPE_F32 ? a : ggml_cast(ctx, a, GGML_TYPE_F32);
++    bias = ggml_reshape_4d(ctx, bias, 1, 1, 1, ggml_nelements(bias));
++    return ggml_rms_norm_channels_silu(ctx, ggml_add(ctx, x, bias), gamma, eps);
++}
++
++ggml_tensor * ggml_conv_3d_concat_pad_spatial_gemm_ex(
++    ggml_context * ctx, ggml_tensor * a, ggml_tensor * b, ggml_tensor * w, int lp0, int rp0, int lp1, int rp1,
++    int lp2, int rp2, ggml_type dst_type) {
++    ggml_tensor * x = ggml_concat(ctx, a, b, 2);
++    if (x->type != GGML_TYPE_F32) {
++        x = ggml_cast(ctx, x, GGML_TYPE_F32);
++    }
++    x = ggml_pad_ext(ctx, x, lp0, rp0, lp1, rp1, lp2, rp2, 0, 0);
++    ggml_tensor * out = ggml_conv_3d(ctx, w, x, a->ne[3], 1, 1, 1, 0, 0, 0, 1, 1, 1);
++    return dst_type == out->type ? out : ggml_cast(ctx, out, dst_type);
++}
++
++ggml_tensor * ggml_add_scaled(ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *) {
++    missing("VibeASR's INT8 kernels");
++}
++ggml_tensor * ggml_rms_norm_scaled(ggml_context *, ggml_tensor *, ggml_tensor *, float) {
++    missing("VibeASR's INT8 kernels");
++}
++ggml_tensor * ggml_mul_mat_add(ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *) {
++    missing("VibeASR's INT8 kernels");
++}
++ggml_tensor * ggml_mul_mat_add_relu(ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *) {
++    missing("VibeASR's INT8 kernels");
++}
++ggml_tensor * ggml_im2col_asym(
++    ggml_context *, ggml_tensor *, ggml_tensor *, int, int, int, int, int, int, int, bool, ggml_type) {
++    missing("VibeASR's INT8 kernels");
++}
++bool ggml_backend_sched_set_regions(ggml_backend_sched_t, const ggml_backend_graph_region *, size_t count) {
++    if (count != 0) {
++        missing("experts on another device than the rest of the model");
++    }
++    return true;
++}
++ggml_tensor * ggml_convrot_linear(ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *, ggml_tensor *, int) {
++    missing("MiniMax-H3's rotated INT8 weights");
++}
++
++ggml_tensor * ggml_affine(ggml_context * ctx, ggml_tensor * x, ggml_tensor * scale, ggml_tensor * bias, int axis) {
++    int64_t ne[4] = {1, 1, 1, 1};
++    ne[axis] = x->ne[axis];
++    scale = ggml_reshape_4d(ctx, scale, ne[0], ne[1], ne[2], ne[3]);
++    bias = ggml_reshape_4d(ctx, bias, ne[0], ne[1], ne[2], ne[3]);
++    return ggml_add(ctx, ggml_mul(ctx, x, scale), bias);
++}
++
++ggml_tensor * ggml_rsqrt_compat(ggml_context * ctx, ggml_tensor * a) {
++    ggml_tensor * root = ggml_sqrt(ctx, a);
++    return ggml_div(ctx, ggml_fill(ctx, root, 1.0F), root);
++}
++
++ggml_tensor * ggml_flash_attn_f16_head40(
++    ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, float scale) {
++    return flash_attn_f16(ctx, q, k, v, scale);
++}
++
++ggml_tensor * ggml_mul_mat_f16(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b) {
++    return ggml_cast(ctx, ggml_mul_mat(ctx, a, b), GGML_TYPE_F16);
++}
++
++ggml_tensor * ggml_ssm_conv_causal_silu(ggml_context * ctx, ggml_tensor * x, ggml_tensor * w, ggml_tensor * bias) {
++    ggml_tensor * padded = ggml_pad_ext(ctx, contiguous(ctx, x), static_cast<int>(w->ne[0] - 1), 0, 0, 0, 0, 0, 0, 0);
++    ggml_tensor * out = ggml_ssm_conv(ctx, padded, w);
++    return ggml_silu(ctx, ggml_add(ctx, out, ggml_reshape_3d(ctx, bias, ggml_nelements(bias), 1, 1)));
++}
++
++ggml_tensor * ggml_ssm_scan_mamba1(
++    ggml_context * ctx, ggml_tensor * state, ggml_tensor * x, ggml_tensor * projected, ggml_tensor * A,
++    ggml_tensor * ids, ggml_tensor * dt_w, ggml_tensor * dt_bias, ggml_tensor * D, ggml_tensor * gate) {
++    const int64_t inner = x->ne[1], length = x->ne[2], batch = x->ne[3], rank = dt_w->ne[0], states = state->ne[0];
++    const size_t f = sizeof(float);
++    ggml_tensor * dt = ggml_cont(
++        ctx, ggml_view_3d(ctx, projected, rank, length, batch, projected->nb[1], projected->nb[2], 0));
++    ggml_tensor * delta = ggml_add(ctx, ggml_mul_mat(ctx, dt_w, dt), dt_bias);
++    ggml_tensor * b = ggml_view_4d(
++        ctx, projected, states, 1, length, batch, states * f, projected->nb[1], projected->nb[2], rank * f);
++    ggml_tensor * c = ggml_view_4d(
++        ctx, projected, states, 1, length, batch, states * f, projected->nb[1], projected->nb[2], (rank + states) * f);
++    ggml_tensor * scan = ggml_ssm_scan(ctx, state, x, delta, A, b, c, ids, 1);
++    const int64_t n = inner * length * batch;
++    ggml_tensor * raw = ggml_view_3d(ctx, scan, inner, length, batch, inner * f, inner * length * f, 0);
++    ggml_tensor * conv = ggml_reshape_3d(ctx, contiguous(ctx, x), inner, length, batch);
++    ggml_tensor * y = ggml_add(ctx, raw, ggml_mul(ctx, conv, ggml_reshape_3d(ctx, D, inner, 1, 1)));
++    y = ggml_mul(ctx, ggml_silu(ctx, contiguous(ctx, gate)), y);
++    // One tensor, like the fused op: the gated output, then the new state.
++    return ggml_concat(
++        ctx, ggml_reshape_1d(ctx, y, n), ggml_view_1d(ctx, scan, states * inner * batch, n * f), 0);
++}
++
++ggml_cgraph * ggml_graph_slice(ggml_context * ctx, ggml_cgraph * graph, int begin, int end) {
++    GGML_ASSERT(begin >= 0 && begin <= end && end <= graph->n_nodes);
++    // The slice borrows the nodes and the hash set of its graph; its struct lives in ctx, like external/ggml's.
++    ggml_cgraph & slice = *ggml_new_graph_custom(ctx, 1, false);
++    slice = *graph;
++    slice.size = 0;
++    slice.n_nodes = end - begin;
++    slice.nodes = graph->nodes + begin;
++    slice.n_leafs = 0;
++    slice.leafs = nullptr;
++    slice.grads = nullptr;
++    slice.grad_accs = nullptr;
++    slice.uid = 0;
++    return &slice;
++}
++
++void ggml_norm_set_cuda_f16(ggml_tensor *) { missing("half precision LayerNorm"); }
++void ggml_group_norm_set_cuda_affine_f16(ggml_tensor *, ggml_tensor *, ggml_tensor *) {
++    missing("half precision GroupNorm");
++}
++void ggml_conv_2d_direct_set_cudnn(ggml_tensor *) { missing("cuDNN convolutions"); }
++void ggml_conv_2d_direct_set_cudnn_bias(ggml_tensor *, ggml_tensor *) { missing("cuDNN convolutions"); }
++void ggml_conv_3d_direct_set_cudnn(ggml_tensor *, ggml_tensor *, bool, bool, int) { missing("cuDNN convolutions"); }
++ggml_tensor * ggml_conv_3d_direct_f16(
++    ggml_context *, ggml_tensor *, ggml_tensor *, int, int, int, int, int, int, int, int, int, int, int, int) {
++    missing("cuDNN convolutions");
++}
++ggml_tensor * ggml_conv_2d_dw_sparse(ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *) {
++    missing("sparse depthwise convolutions");
++}
++ggml_tensor * ggml_gru_scan(ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *, ggml_tensor *) {
++    missing("the GRU kernel");
++}
++ggml_tensor * ggml_gru_cell_store(
++    ggml_context *, ggml_tensor *, ggml_tensor *, ggml_tensor *, ggml_tensor *, ggml_tensor *, int64_t) {
++    missing("the GRU kernel");
++}
++
++// Declared by VibeASR itself; its model types are refused before these could run.
++extern "C" size_t ggml_i8_s_from_float(const float *, void *, int64_t) { missing("VibeASR's INT8 kernels"); }
++extern "C" void ggml_i8_s_to_float(const void *, float *, int64_t) { missing("VibeASR's INT8 kernels"); }
++
++std::string audiocpp_runtime_backends() {
++    static constexpr const char * names[][2] = {
++        {"CPU", "cpu"}, {"CUDA", "cuda"}, {"ROCm", "hip"}, {"Vulkan", "vulkan"}, {"MTL", "metal"}, {"SYCL", "sycl"}};
++    if (ggml_backend_reg_count() == 0) {
++        ggml_backend_load_all();
++    }
++    std::string found;
++    for (const auto & [reg, option] : names) {
++        if (ggml_backend_reg_by_name(reg) != nullptr) {
++            found += (found.empty() ? "" : ",") + std::string(option);
++        }
++    }
++    return found;
++}
++
++namespace {
++
++// llama.cpp reads a GGUF array one element at a time. From a buffer that is quick; with one fread per byte the embedded
++// files of a model (tokenizers, eSpeak data) took seconds.
++class GgufFile {
++public:
++    explicit GgufFile(std::FILE * file) : file_(file), origin_(tell()), buffer_(size_t{1} << 20) {
++        if (seek(0, SEEK_END)) {
++            size_ = tell() - origin_;
++        }
++    }
++
++    size_t read(void * output, uint64_t offset, size_t length) {
++        if (offset < start_ || offset - start_ > filled_ || length > filled_ - (offset - start_)) {
++            if (!seek(static_cast<int64_t>(origin_ + offset), SEEK_SET)) {
++                return 0;
++            }
++            if (length >= buffer_.size()) {
++                return std::fread(output, 1, length, file_);
++            }
++            start_ = offset;
++            filled_ = std::fread(buffer_.data(), 1, buffer_.size(), file_);
++            length = std::min(length, filled_);
++        }
++        std::memcpy(output, buffer_.data() + (offset - start_), length);
++        return length;
++    }
++
++    uint64_t size() const { return size_; }
++
++private:
++#ifdef _WIN32
++    bool seek(int64_t offset, int origin) { return _fseeki64(file_, offset, origin) == 0; }
++    uint64_t tell() const { return static_cast<uint64_t>(_ftelli64(file_)); }
++#else
++    bool seek(int64_t offset, int origin) { return fseeko(file_, static_cast<off_t>(offset), origin) == 0; }
++    uint64_t tell() const { return static_cast<uint64_t>(ftello(file_)); }
++#endif
++
++    std::FILE * file_;
++    uint64_t origin_;
++    uint64_t size_ = 0;
++    uint64_t start_ = 0;
++    size_t filled_ = 0;
++    std::vector<uint8_t> buffer_;
++};
++
++struct HeaderReader {
++    GgufFile & file;
++    uint64_t offset = 0;
++    bool ok = true;
++    template <typename T> T read() {
++        T value{};
++        ok = ok && file.read(&value, offset, sizeof(value)) == sizeof(value);
++        offset += sizeof(value);
++        return value;
++    }
++    void skip(uint64_t bytes) {
++        ok = ok && offset <= file.size() && bytes <= file.size() - offset;
++        offset += ok ? bytes : 0;
++    }
++    void skip_value(uint32_t type) {
++        static constexpr uint64_t sizes[] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
++        if (type == GGUF_TYPE_STRING) {
++            skip(read<uint64_t>());
++        } else if (type == GGUF_TYPE_ARRAY) {
++            const auto element = read<uint32_t>();
++            const auto count = read<uint64_t>();
++            if (element < 13 && sizes[element] != 0) {
++                ok = ok && count <= file.size();
++                skip(sizes[element] * count);
++            } else if (element == GGUF_TYPE_STRING) {
++                for (uint64_t i = 0; ok && i < count; ++i) skip(read<uint64_t>());
++            } else {
++                ok = false;
++            }
++        } else if (type < 13) {
++            skip(sizes[type]);
++        } else {
++            ok = false;
++        }
++    }
++};
++
++// audio.cpp's own types have the ids 42 to 45, which mean other formats in llama.cpp (Q2_0, F8_E4M3). Looked up before
++// ggml reads the file: it would see wrong sizes, or worse, fitting ones.
++const char * foreign_type(GgufFile & file) {
++    HeaderReader in{file};
++    if (in.read<uint32_t>() != 0x46554747) return nullptr;  // "GGUF"
++    in.read<uint32_t>();
++    const auto tensors = in.read<uint64_t>();
++    const auto values = in.read<uint64_t>();
++    for (uint64_t i = 0; in.ok && i < values; ++i) {
++        in.skip(in.read<uint64_t>());
++        in.skip_value(in.read<uint32_t>());
++    }
++    for (uint64_t i = 0; in.ok && i < tensors; ++i) {
++        in.skip(in.read<uint64_t>());
++        in.skip(uint64_t{8} * in.read<uint32_t>());
++        const auto type = in.read<uint32_t>();
++        in.read<uint64_t>();
++        if (in.ok && type >= 42 && type <= 45) {
++            static constexpr const char * names[] = {"I8_S", "I2_S", "TQ2_1", "FP8_E4M3"};
++            return names[type - 42];
++        }
++    }
++    return nullptr;
++}
++
++gguf_context * open_gguf(std::FILE * stream, gguf_init_params params, const char * path) {
++    GgufFile file(stream);
++    if (const char * type = foreign_type(file)) {
++        throw std::runtime_error(
++            std::string("this model has weights in audio.cpp's own format ") + type +
++            ", which the shared llama.cpp runtime cannot read; the full audio.cpp package can" +
++            (path != nullptr ? std::string(": ") + path : std::string()));
++    }
++    const auto read = [](void * user, void * output, uint64_t offset, size_t length) {
++        return static_cast<GgufFile *>(user)->read(output, offset, length);
++    };
++    return gguf_init_from_callback(read, &file, 0, file.size(), params);
++}
++
++}  // namespace
++
++gguf_context * audiocpp_gguf_init_from_file_ptr(std::FILE * file, gguf_init_params params) {
++    return file == nullptr ? nullptr : open_gguf(file, params, nullptr);
++}
++
++gguf_context * audiocpp_gguf_init_from_file(const char * path, gguf_init_params params) {
++    const std::unique_ptr<std::FILE, int (*)(std::FILE *)> file(ggml_fopen(path, "rb"), std::fclose);
++    if (file == nullptr) {
++        std::fprintf(stderr, "error: cannot open GGUF file '%s': %s\n", path, std::strerror(errno));
++        return nullptr;
++    }
++    return open_gguf(file.get(), params, path);
++}
+diff --git a/src/framework/sampling/torch_random.cpp b/src/framework/sampling/torch_random.cpp
+index a4f3604..9b5ae51 100644
+--- a/src/framework/sampling/torch_random.cpp
++++ b/src/framework/sampling/torch_random.cpp
+@@ -219,7 +219,7 @@ void fill_torch_cuda_tensor_iterator_randn(
+             precision);
+         return;
+     }
+-#else
++#elif !defined(AUDIOCPP_LLAMA_RUNTIME)  // a slim build draws the same numbers on the CPU, below
+     if (policy.cuda_fast_path) {
+         throw std::runtime_error("torch CUDA TensorIterator randn fast path was requested but CUDA runtime was not built");
+     }
+diff --git a/src/framework/text/espeak_data.cpp b/src/framework/text/espeak_data.cpp
+index 592d925..20054a9 100644
+--- a/src/framework/text/espeak_data.cpp
++++ b/src/framework/text/espeak_data.cpp
+@@ -6,6 +6,7 @@
+ #include <iomanip>
+ #include <map>
+ #include <memory>
++#include <mutex>
+ #include <random>
+ #include <set>
+ #include <sstream>
+@@ -157,7 +158,7 @@ void pack_espeak_data(const fs::path & directory, const fs::path & output) {
+     if (!out) throw std::runtime_error("Cannot write eSpeak data GGUF");
+ }
+ 
+-fs::path materialize_espeak_data(const fs::path & package) {
++static fs::path unpack_espeak_data(const fs::path & package) {
+     if (fs::file_size(package) > limit) throw std::runtime_error("eSpeak GGUF exceeds 64 MiB limit");
+ #ifdef _WIN32
+     std::unique_ptr<FILE, decltype(&fclose)> input(_wfopen(package.c_str(), L"rb"), fclose);
+@@ -229,4 +230,34 @@ fs::path materialize_espeak_data(const fs::path & package) {
+     }
+     throw std::runtime_error("Cannot publish eSpeak cache entry");
+ }
++
++// Size and time of every extracted file; empty when one cannot be read.
++static std::string cache_state(const fs::path & data) {
++    try {
++        std::string state;
++        for (const auto & entry : fs::recursive_directory_iterator(data)) {
++            if (entry.is_symlink()) return {};
++            if (!entry.is_regular_file()) continue;
++            state += entry.path().u8string() + '|' + std::to_string(entry.file_size()) + '|' +
++                std::to_string(static_cast<long long>(entry.last_write_time().time_since_epoch().count())) + '\n';
++        }
++        return state;
++    } catch (...) { return {}; }
++}
++
++fs::path materialize_espeak_data(const fs::path & package) {
++    // Every request asks. Reading and comparing 18 MB is needed once per process, unless the package or the cache changed.
++    static std::mutex mutex;
++    static std::map<std::string, std::pair<fs::path, std::string>> checked;
++    std::error_code error;
++    const auto key = cache_base().u8string() + '|' + package.u8string() + '|' + std::to_string(fs::file_size(package, error)) + '|' +
++        std::to_string(static_cast<long long>(fs::last_write_time(package, error).time_since_epoch().count())); // __int128 in libc++
++    const std::lock_guard<std::mutex> lock(mutex);
++    auto & [data, state] = checked[key];
++    if (state.empty() || state != cache_state(data)) {
++        data = unpack_espeak_data(package);
++        state = cache_state(data);
++    }
++    return data;
++}
+ }
+diff --git a/src/models/ace_step/vae_decoder.cpp b/src/models/ace_step/vae_decoder.cpp
+index e81bd4e..5b29489 100644
+--- a/src/models/ace_step/vae_decoder.cpp
++++ b/src/models/ace_step/vae_decoder.cpp
+@@ -833,6 +833,9 @@ public:
+         const int64_t frame_factor = audio_frames_per_latent(config);
+         const bool use_col2im_conv_transpose =
+             backend_type_ == core::BackendType::Cuda ||
++#ifdef AUDIOCPP_LLAMA_RUNTIME  // llama.cpp's transposed convolution on Metal runs one thread per threadgroup
++            backend_type_ == core::BackendType::Metal ||
++#endif
+             (!core::uses_host_graph_plan(backend_type_) &&
+              latents.frames > decode_direct_frame_limit(backend_type_));
+         engine::debug::trace_log_scalar("ace_step.vae.decode.chunk_frames", kChunkFrames);

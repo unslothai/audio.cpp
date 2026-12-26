@@ -11,6 +11,8 @@ import contextlib
 import io
 import hashlib
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -253,6 +255,114 @@ class PrebuiltScriptsTest(unittest.TestCase):
             _, out = _quiet(vb.closure_linux, root, None, None, [])
             self.assertEqual(len(vb.failures), expected, out)
         vb.failures.clear()
+
+    @unittest.skipUnless(shutil.which("gcc"), "needs a compiler")
+    def test_slim_bundle_names_its_llama_package(self):
+        llama, tree = self.tmp / "llama", "678ce19d17afffbb20abce2c5fe042a8cb8c6987"
+        llama.mkdir()
+
+        def lib(name, soname, *links):
+            (self.tmp / "l.c").write_text(f"int {name}(void) {{ return 1; }}\n")
+            subprocess.run(["gcc", "-shared", "-fPIC", "-Wl,--no-as-needed", f"-Wl,-soname,{soname}", str(self.tmp / "l.c"),
+                            "-o", str(llama / soname), *map(str, links)], check=True)
+
+        lib("omp", "libomp.so.5")
+        lib("base", "libggml-base.so.2", llama / "libomp.so.5")
+        lib("ggml", "libggml.so.2", llama / "libggml-base.so.2")
+        lib("cuda", "libggml-cuda.so", llama / "libggml-base.so.2")
+        (self.tmp / "m.c").write_text("int main(void) { return 0; }\n")
+
+        def server(*more):
+            subprocess.run(["gcc", "-Wl,--no-as-needed", str(self.tmp / "m.c"), "-o", str(self.bin / "audiocpp_server"),
+                            str(llama / "libggml.so.2"), str(llama / "libggml-base.so.2"), *more], check=True)
+
+        # What a build that compiled ggml only to link against leaves behind must not ship.
+        shutil.copy2(llama / "libggml-base.so.2", self.bin)
+        (self.tmp / "ggml").mkdir()
+        (self.tmp / "ggml/CMakeLists.txt").write_text(
+            "set(GGML_VERSION_MAJOR 2)\nset(GGML_VERSION_MINOR 1)\nset(GGML_VERSION_PATCH 0)\n")
+        extra = ["--llama-dir", str(llama), "--llama-ggml-dir", str(self.tmp / "ggml"),
+                 "--llama-tag", "b14000-mix-4a00bd3", "--llama-ggml-tree", tree]
+        server()
+        with self.assertRaises(SystemExit):
+            self.package("slim", extra=extra[:-2])
+        # A server linking LLVM's OpenMP is refused: llama.cpp's CUDA packages do not carry it.
+        server(str(llama / "libomp.so.5"))
+        with self.assertRaises(SystemExit):
+            self.package("slim", extra=extra)
+        shutil.copy2(pb._host_library(pb.LIBGOMP), llama / pb.LIBGOMP)
+        server(str(llama / pb.LIBGOMP))
+        self.assertEqual(self.package("slim", extra=extra), 0)
+        bundle = self.dist / f"audio-{TAG}-bin-ubuntu-x64-slim.tar.gz"
+        with tarfile.open(bundle) as t:
+            self.assertFalse([n for n in t.getnames() if "ggml" in n or "libomp" in n])
+            self.assertIn(pb.LIBGOMP, t.getnames())
+        _quiet(pb.main, ["--emit-manifest", "--dist", str(self.dist), "--tag", TAG, "--upstream-tag", UT, "--commit", COMMIT])
+        entry = json.loads((self.dist / pb.MANIFEST_NAME).read_text())["artifacts"][0]
+        self.assertEqual((entry["install_kind"], entry["backend"], entry["requires_ggml_tree"]), ("slim", "slim", tree))
+        self.assertEqual((entry["requires_ggml_version"], entry["requires_ggml_commit"]), ("2.1.0", "4a00bd3"))
+        self.assertEqual(entry["requires_ggml_sonames"], ["libggml-base.so.2", "libggml.so.2", "libomp.so.5"])
+        # --llama-dir may be relative, and --version runs from another directory.
+        (self.tmp / "m.c").write_text('#include <stdio.h>\nint main(void) { puts("v1"); return 0; }\n')
+        server()
+        self.assertEqual(pb._server_version(self.bin, "linux", Path(os.path.relpath(llama))), "v1")
+        for missing, failures in ((None, 0), ("libomp.so.5", 1)):
+            if missing:
+                (llama / missing).unlink()
+            root = Path(tempfile.mkdtemp(dir=self.tmp))
+            vb.failures.clear()
+            here = vb.unpack(bundle, root)
+            (llama / "libggml-cpp.so").write_bytes(b"\x7fELF but broken: not ours to judge")
+            added, out = _quiet(vb.wire_ggml, here, llama)
+            self.assertEqual(len(vb.failures), failures, out)
+            _, out = _quiet(vb.closure_linux, here, None, None, [], added)
+            self.assertNotIn("libggml-cpp.so", out)
+            self.assertEqual(len(vb.failures), 2 * failures, out)  # the server's closure misses it as well
+        vb.failures.clear()
+
+    def test_validating_a_slim_directory_leaves_it_alone(self):
+        self.assertEqual(self.package(), 0)
+        root, llama = self.tmp / "unpacked", self.tmp / "llama"
+        with tarfile.open(self.dist / f"audio-{TAG}-bin-ubuntu-x64-cpu.tar.gz") as t:
+            t.extractall(root)
+        llama.mkdir()
+        (llama / "libggml.so.1").write_bytes(b"")
+        before = sorted(p.name for p in root.iterdir())
+        vb.failures.clear()
+        _quiet(vb.main, ["--bundle", str(root), "--ggml-dir", str(llama), "--no-run"])
+        vb.failures.clear()
+        self.assertEqual(sorted(p.name for p in root.iterdir()), before)
+
+    def test_intel_mac_backend(self):
+        self.assertEqual([pb.backend_for("macos", "x64", a) for a in ("metal", "slim")], ["cpu", "slim"])
+
+    def test_repack_records_the_signed_server(self):
+        bundle = self.tmp / "bundle"
+        (bundle / "licenses").mkdir(parents=True)
+        (bundle / "licenses/COPYING").write_text("GPL")
+        (bundle / "audiocpp_server.exe").write_bytes(b"MZ signed")
+        asset = f"audio-{TAG}-bin-windows-arm64-slim.zip"
+        info = {"asset": asset, "server_sha256": "0" * 64, "requires_llama_tag": "b1-mix-2"}
+        (bundle / pb.INFO_NAME).write_text(json.dumps(info))
+        argv = ["--repack", str(bundle), "--out-dir", str(self.dist)]
+        self.assertEqual(_quiet(pb.main, argv)[0], 0)
+        self.assertEqual(pb.read_embedded_info(self.dist / asset),
+                         {**info, "server_sha256": hashlib.sha256(b"MZ signed").hexdigest()})
+        with zipfile.ZipFile(self.dist / asset) as z:
+            self.assertEqual(sorted(z.namelist()), [pb.INFO_NAME, "audiocpp_server.exe", "licenses/COPYING"])
+        (bundle / pb.INFO_NAME).write_text(json.dumps({"asset": "../x.zip"}))
+        with self.assertRaises(SystemExit):
+            _quiet(pb.main, argv)
+
+    def test_slim_build_job_gets_no_secret(self):
+        text = (HERE.parents[1] / ".github/workflows/unsloth-prebuilt-slim.yml").read_text(encoding="utf-8")
+        jobs = dict(re.findall(r"^  (\w+):\n((?:(?:    .*)?\n)+)", text.partition("\njobs:\n")[2], re.M))
+        self.assertIn("release-signing", jobs["sign"])
+        for word in ("secrets.", "release-signing"):
+            self.assertEqual([name for name, body in jobs.items() if word in body], ["sign"])
+        head = jobs["build"].partition("    steps:\n")[0]
+        self.assertNotIn("github.token", head)
+        self.assertNotIn("build_", jobs["sign"])
 
     def test_cudart_zip_and_aggregate(self):
         self.assertEqual(self.package(), 0)
