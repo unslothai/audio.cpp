@@ -381,6 +381,18 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self.assertNotIn("github.token", head)
         self.assertNotIn("build_", jobs["sign"])
 
+    def test_slim_mac_steps_end_before_their_job(self):
+        """A job out of time is cancelled, which would skip signing and publishing; a step out of time only fails the Mac job."""
+        text = (HERE.parents[1] / ".github/workflows/unsloth-prebuilt-slim.yml").read_text(encoding="utf-8")
+        build = text.partition("\n  build:\n")[2].partition("\n  sign:\n")[0]
+        job = int(re.search(r"^    timeout-minutes: (\d+)$", build, re.M)[1])
+        limits = {}
+        for step in build.split("\n      - name: ")[1:]:
+            if found := re.search(r"timeout-minutes: \$\{\{ matrix\.os == 'macos' && (\d+) \|\|", step):
+                limits[step.partition("\n")[0]] = int(found[1])
+        self.assertEqual(sorted(limits), ["Build (Linux, macOS)", "ccache"])
+        self.assertLessEqual(sum(limits.values()) + 10, job)
+
     def test_cudart_zip_and_aggregate(self):
         self.assertEqual(self.package(), 0)
         rt = self.tmp / "cudart"

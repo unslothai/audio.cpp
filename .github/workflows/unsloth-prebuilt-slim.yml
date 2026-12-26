@@ -125,6 +125,7 @@ jobs:
     needs: resolve
     if: needs.resolve.outputs.build == 'true'
     runs-on: ${{ matrix.runner }}
+    # The Mac steps have shorter limits: a step out of time fails its job, which continue-on-error covers; a job out of time is cancelled and stops the release.
     timeout-minutes: 90
     continue-on-error: ${{ matrix.os == 'macos' }}
     strategy:
@@ -197,11 +198,13 @@ jobs:
       # Not on Intel Macs: Homebrew has no ccache bottle for them and compiles it with all its dependencies (over 50 minutes).
       - name: ccache
         if: matrix.runner != 'windows-11-arm' && matrix.runner != 'macos-15-intel'
+        timeout-minutes: ${{ matrix.os == 'macos' && 10 || 90 }}
         uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af  # v1.2.28
         with: { key: "slim-${{ matrix.os }}-${{ matrix.arch }}", variant: ccache, evict-old-files: 14d, max-size: 1G }
 
       - name: Build (Linux, macOS)
         if: matrix.os != 'windows'
+        timeout-minutes: ${{ matrix.os == 'macos' && 70 || 90 }}
         env:
           AUDIOCPP_VERSION: ${{ needs.resolve.outputs.tag }}
           LLAMA_GGML_DIR: ${{ github.workspace }}/llama_src/ggml
@@ -266,8 +269,6 @@ jobs:
   sign:
     name: Sign windows/${{ matrix.arch }}
     needs: [resolve, build]
-    # A Mac job that runs into its time limit counts as cancelled, which continue-on-error does not cover. Without the Windows files this job fails.
-    if: ${{ !cancelled() && needs.resolve.outputs.build == 'true' }}
     runs-on: windows-2022
     timeout-minutes: 30
     environment: release-signing
@@ -327,7 +328,6 @@ jobs:
   assemble:
     name: Assemble metadata + publish
     needs: [resolve, build, sign]
-    if: ${{ !cancelled() && needs.sign.result == 'success' }}
     runs-on: ubuntu-22.04-arm
     # An automatic run and one started by hand can build the same pair: one publishes at a time.
     concurrency: { group: "slim-publish-${{ needs.resolve.outputs.tag }}", cancel-in-progress: false }
