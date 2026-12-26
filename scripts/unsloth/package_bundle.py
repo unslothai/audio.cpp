@@ -153,7 +153,9 @@ def _elf_needed(path: Path) -> list[str]:
 
 
 def slim_pairing(os_name: str, stage: Path, llama_dir: Path, tag: str, tree: str, ggml_version: str) -> dict:
-    """Sonames the server needs from the llama.cpp package, plus the OpenMP runtime ggml-base loads from it."""
+    """Sonames the server needs from the llama.cpp package, plus the OpenMP runtime ggml-base loads from it.
+
+    As in whisper.cpp's slim bundles, that is the CPU package's libomp; Studio drops it for a package without one."""
     server = stage / _server_name(os_name)
     if os_name == "windows":
         from validate_bundle import _pe_imports as needs
