@@ -320,7 +320,7 @@ index 0000000..e87f01a
 +#endif
 diff --git a/src/framework/core/llama_ggml_compat.cpp b/src/framework/core/llama_ggml_compat.cpp
 new file mode 100644
-index 0000000..1bcd7f8
+index 0000000..d51dc3d
 --- /dev/null
 +++ b/src/framework/core/llama_ggml_compat.cpp
 @@ -0,0 +1,463 @@
@@ -507,10 +507,10 @@ index 0000000..1bcd7f8
 +ggml_tensor * ggml_conv_3d_concat_pad_spatial_gemm_ex(
 +    ggml_context * ctx, ggml_tensor * a, ggml_tensor * b, ggml_tensor * w, int lp0, int rp0, int lp1, int rp1,
 +    int lp2, int rp2, ggml_type dst_type) {
++    // Half and full precision may be mixed (LiveAvatar's cached frame); ggml_concat takes one type.
++    a = a->type == GGML_TYPE_F32 ? a : ggml_cast(ctx, a, GGML_TYPE_F32);
++    b = b->type == GGML_TYPE_F32 ? b : ggml_cast(ctx, b, GGML_TYPE_F32);
 +    ggml_tensor * x = ggml_concat(ctx, a, b, 2);
-+    if (x->type != GGML_TYPE_F32) {
-+        x = ggml_cast(ctx, x, GGML_TYPE_F32);
-+    }
 +    x = ggml_pad_ext(ctx, x, lp0, rp0, lp1, rp1, lp2, rp2, 0, 0);
 +    ggml_tensor * out = ggml_conv_3d(ctx, w, x, a->ne[3], 1, 1, 1, 0, 0, 0, 1, 1, 1);
 +    return dst_type == out->type ? out : ggml_cast(ctx, out, dst_type);
