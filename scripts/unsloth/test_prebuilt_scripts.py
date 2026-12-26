@@ -285,11 +285,10 @@ class PrebuiltScriptsTest(unittest.TestCase):
         server()
         with self.assertRaises(SystemExit):
             self.package("slim", extra=extra[:-2])
-        # LLVM's OpenMP is missing beside llama.cpp's CUDA backend.
+        # A server linking LLVM's OpenMP is refused: llama.cpp's CUDA packages do not carry it.
         server(str(llama / "libomp.so.5"))
         with self.assertRaises(SystemExit):
             self.package("slim", extra=extra)
-        # GCC's own ships in the bundle, so no package has to have it, although this one does.
         shutil.copy2(pb._host_library(pb.LIBGOMP), llama / pb.LIBGOMP)
         server(str(llama / pb.LIBGOMP))
         self.assertEqual(self.package("slim", extra=extra), 0)
@@ -341,7 +340,7 @@ class PrebuiltScriptsTest(unittest.TestCase):
         for word in ("secrets.", "release-signing"):
             self.assertEqual([name for name, body in jobs.items() if word in body], ["sign"])
         head = jobs["build"].partition("    steps:\n")[0]
-        self.assertNotIn("github.token", head)  # only the step that downloads may have it
+        self.assertNotIn("github.token", head)
         self.assertNotIn("build_", jobs["sign"])
 
     def test_cudart_zip_and_aggregate(self):

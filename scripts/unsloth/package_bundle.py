@@ -16,14 +16,6 @@ Modes:
                       unpacked bundle reads as the same backend. Archive to
                       audio-<tag>-bin-<os>-<arch>-<accel>.{tar.gz,zip}.
 
-                      --accel slim packs a server without any ggml: it runs on
-                      the ggml files of the llama.cpp package in --llama-dir,
-                      and the info records which one (requires_llama_tag /
-                      requires_ggml_*, the fields of whisper.cpp's slim bundles).
-
-  --repack DIR        Zip an unpacked Windows bundle again after signing changed
-                      its files; the info gets the new server_sha256.
-
   --cudart-dir DIR    Windows only: zip the CUDA runtime DLLs of one CUDA line
                       into audio-<tag>-cudart-windows-<arch>-<accel>.zip, the
                       companion Studio downloads unless torch ships the line.
@@ -159,9 +151,7 @@ def _elf_needed(path: Path) -> list[str]:
 
 
 def slim_pairing(os_name: str, stage: Path, llama_dir: Path, tag: str, tree: str, ggml_version: str) -> dict:
-    """What a slim bundle needs from the llama.cpp package, read from the server and that package.
-
-    The names are the server's own references plus the OpenMP runtime ggml-base loads from its directory."""
+    """Sonames the server needs from the llama.cpp package, plus the OpenMP runtime ggml-base loads from it."""
     server = stage / _server_name(os_name)
     if os_name == "windows":
         from validate_bundle import _pe_imports as needs
@@ -247,8 +237,8 @@ def curate(os_name: str, bin_dir: Path, stage: Path, slim: bool = False) -> list
     shutil.copy2(bin_dir / ESPEAK_DATA, stage / ESPEAK_DATA)
 
     if slim:
-        # Only the server: ggml and its OpenMP runtime come from the llama.cpp package. The engine's own threads
-        # use the compiler's OpenMP, which a gcc build (libgomp) or MSVC (vcomp140) must bring along.
+        # Only the server: ggml and its OpenMP come from the llama.cpp package. The engine's own threads use the
+        # compiler's OpenMP (libgomp, or MSVC's vcomp140), which the bundle must carry.
         if os_name == "linux" and any(n.startswith("libomp") for n in _elf_needed(stage / server)):
             die("the server links LLVM's OpenMP, which llama.cpp's CUDA packages do not carry; build it with gcc")
         if os_name == "linux" and LIBGOMP in _elf_needed(stage / server):

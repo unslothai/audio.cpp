@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# The slim server for Windows x64 / ARM64: no ggml of its own, it runs on the DLLs of a llama.cpp package. ggml is
-# built here only for its import libraries; package_bundle.py --accel slim leaves those DLLs out.
+# ggml is built here only for its import libraries: the server runs on a llama.cpp package's DLLs, which do not ship.
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Build,

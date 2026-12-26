@@ -3,34 +3,12 @@
 
 name: Unsloth audio.cpp prebuilt (slim, on llama.cpp's ggml)
 
-# One audiocpp_server per OS and CPU architecture, without ggml: it runs on the ggml libraries of one
-# unslothai/llama.cpp release, whatever its accelerator. Same pairing as whisper.cpp's slim bundles: the manifest names
-# the release (requires_llama_tag) and its ggml tree (requires_ggml_tree); the tree decides.
-#
-#   resolve   latest full release of this repo (its stamped source) + latest llama.cpp release, the two Studio installs:
-#             never a prerelease (a preview, or a release that was taken back). Their pair has the tag
-#             <full release>-slim-<first 12 digits of the ggml tree>; nothing to do when that is published.
-#   build     compile against that release's ggml, test on its CPU package. Runs foreign code, so it gets no secret.
-#   sign      Windows: sign the tested bundle. The only job with the signing secrets; it runs nothing from the bundle.
-#   assemble  coverage gate, manifest, checksums, publish as draft, then undraft.
-#
-# Always a PRERELEASE: Studio offers the newest normal release as the update, and versions that know nothing of slim
-# packages would otherwise find no package for their host in it.
-#
-# The first slim release is published by hand, after tests on real machines: until one exists, every automatic run
-# (schedule, llama.cpp, new full release) builds nothing.
-#
-# Studio takes it on Windows and Linux with an NVIDIA or AMD card. The macOS packages wait for llama.cpp's Metal patches:
-# they are built, but a release does not wait for them.
-#
-# The full packages (unsloth-prebuilt.yml) stay as they are; a platform where slim is slower keeps them.
+# Always a PRERELEASE: Studio offers the newest normal release as its update; older versions would find no slim package for their host.
 
 on:
-  # A new full release starts this workflow itself (unsloth-prebuilt.yml, reclaim). This is for a wake-up that never
-  # arrived.
+  # Backstop: unsloth-prebuilt.yml starts this workflow when a full release is published; this covers a missed start.
   schedule:
     - cron: '11 2 * * *'
-  # unslothai/llama.cpp, after it publishes. Only a wake-up: nothing is read from the payload.
   repository_dispatch:
     types: [llama-published]
   workflow_dispatch:
@@ -106,7 +84,6 @@ jobs:
           TREE="$(gh release download "$LT" --repo "$LLAMA_REPO" --pattern llama-prebuilt-manifest.json --output - | jq -r '.ggml_tree // empty')"
           for h in "$COMMIT" "$ESPEAK" "$TREE"; do printf '%s' "$h" | grep -qE '^[0-9a-f]{40}$' || { echo "refusing: '$h' is not a commit or tree id ($FULL, $LT)" >&2; exit 1; }; done
 
-          # One release per pair, named so that Studio can ask for it without a search.
           TAG="${FULL}-slim-${TREE:0:12}"
           BUILD=true
           if grep -qxF "$TAG" ours.txt; then
@@ -121,7 +98,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "$TAG: source of $FULL, ggml $TREE of $LT, build=$BUILD, publish=$PUBLISH" | tee -a "$GITHUB_STEP_SUMMARY"
 
-          # The one source every platform builds and the release publishes: the full release's, plus the adapter.
           [ "$BUILD" = true ] || exit 0
           mkdir src
           gh release download "$FULL" --repo "$GITHUB_REPOSITORY" --pattern "audio.cpp-source-${FULL}.tar.gz" --output - \
@@ -199,8 +175,7 @@ jobs:
           test "$(tr -d '\r\n' < src/UNSLOTH_SOURCE_COMMIT)" = '${{ needs.resolve.outputs.commit }}'
           test -f llama_src/ggml/CMakeLists.txt
 
-      # Also on ARM64, where llama.cpp's CPU and Vulkan packages use LLVM's OpenMP but the CUDA one has only libgomp: a
-      # clang build of the server would not start there.
+      # gcc, not clang: llama.cpp's CUDA package carries libgomp but not LLVM's libomp, so a clang build would not start beside it.
       - name: Toolchain (Linux)
         if: matrix.os == 'linux'
         run: |
@@ -215,7 +190,6 @@ jobs:
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1.13.0
         with: { arch: "${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}" }
 
-      # Only the engine is compiled, and it changes only with a new audio.cpp or new ggml headers.
       - name: ccache
         if: matrix.runner != 'windows-11-arm'
         uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af  # v1.2.28
@@ -349,7 +323,7 @@ jobs:
     runs-on: ubuntu-22.04-arm
     permissions:
       contents: write
-      actions: write   # delete this run's artifacts once published
+      actions: write
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.resolve.outputs.tag }}
@@ -380,19 +354,17 @@ jobs:
             --tag "$TAG" --upstream-tag "$UT" --commit "$COMMIT" --source-repo "$GITHUB_REPOSITORY"
           ls -la dist
 
-      # A prerelease, never the newest or "latest" one of the repo: see the top of this file.
       - name: Publish GitHub release (draft first, then atomic)
         if: needs.resolve.outputs.publish == 'true'
         run: |
           set -euxo pipefail
-          # A leftover draft is a failed earlier run: replace it.
           if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)" = true ]; then
             gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
           fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --prerelease --latest=false --title "audio.cpp slim $TAG" \
             --notes "audiocpp_server ${UT} on the ggml libraries of [llama.cpp ${LT}](https://github.com/${LLAMA_REPO}/releases/tag/${LT}). Built from the source of [${FULL}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${FULL}) plus the adapter to that ggml; both source archives are attached." dist/*
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
-          # Studio finds the newest full release among the 30 newest of any kind: keep 20 slim ones, so it stays in there.
+          # Keep 20 slim releases so the newest full release stays among the 30 newest of any kind, where Studio looks for it.
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft==false and .prerelease)
               | select(.tag_name | test("-slim-[0-9a-f]{12}$")) | [.published_at, .tag_name] | @tsv' \
             | sort -r | tail -n +21 | cut -f2 \

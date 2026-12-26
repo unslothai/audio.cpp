@@ -110,9 +110,8 @@ def unpack(bundle: Path, work: Path) -> Path:
 
 
 def wire_ggml(root: Path, llama_dir: Path) -> set[str]:
-    """Slim bundle: put the llama.cpp package's ggml beside the server, as Studio does, and check the pairing.
-
-    Returns the names it added: that package has its own gate, so the closure check leaves them out."""
+    """Copy the llama.cpp package's ggml beside the server, as Studio does, and check the pairing.
+    Returns the names copied: the closure check leaves them out, as that package has its own gate."""
     info = json.loads((root / INFO_NAME).read_text(encoding="utf-8"))
     own = sorted(p.name for p in root.iterdir() if re.match(r"^(lib)?ggml", p.name, re.I))
     (fail if own else ok)(f"the bundle carries no ggml of its own{': ' + ', '.join(own) if own else ''}")
