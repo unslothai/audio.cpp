@@ -194,8 +194,9 @@ jobs:
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1.13.0
         with: { arch: "${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}" }
 
+      # Not on Intel Macs: Homebrew has no ccache bottle for them and compiles it with all its dependencies (over 50 minutes).
       - name: ccache
-        if: matrix.runner != 'windows-11-arm'
+        if: matrix.runner != 'windows-11-arm' && matrix.runner != 'macos-15-intel'
         uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af  # v1.2.28
         with: { key: "slim-${{ matrix.os }}-${{ matrix.arch }}", variant: ccache, evict-old-files: 14d, max-size: 1G }
 
@@ -205,7 +206,7 @@ jobs:
           AUDIOCPP_VERSION: ${{ needs.resolve.outputs.tag }}
           LLAMA_GGML_DIR: ${{ github.workspace }}/llama_src/ggml
           LLAMA_RUNTIME_DIR: ${{ matrix.os == 'linux' && format('{0}/llama_cpu', github.workspace) || '' }}
-          EXTRA_CMAKE_ARGS: -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          EXTRA_CMAKE_ARGS: ${{ matrix.runner != 'macos-15-intel' && '-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache' || '' }}
         run: |
           set -eux
           bash tooling/scripts/unsloth/build_unix.sh src build slim
