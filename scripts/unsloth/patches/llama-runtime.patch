@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index e673bbd8..ed0d37cd 100644
+index e673bbd..ed0d37c 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -445,7 +445,51 @@ if (NOT EXISTS "${AUDIOCPP_GGML_SOURCE_DIR}/CMakeLists.txt")
@@ -73,7 +73,7 @@ index e673bbd8..ed0d37cd 100644
      (talkinghead IN_LIST AUDIOCPP_LINKED_MODELS OR ditto IN_LIST AUDIOCPP_LINKED_MODELS))
      # TARGET_OBJECTS includes model code but does not propagate its link dependencies.
 diff --git a/app/common/build_info.cpp b/app/common/build_info.cpp
-index 1d30fb6a..f3213aa7 100644
+index 1d30fb6..f3213aa 100644
 --- a/app/common/build_info.cpp
 +++ b/app/common/build_info.cpp
 @@ -5,6 +5,11 @@
@@ -89,7 +89,7 @@ index 1d30fb6a..f3213aa7 100644
  namespace {
  
 diff --git a/cmake/espeak_static.cmake b/cmake/espeak_static.cmake
-index b0ed0504..f47a48c2 100644
+index b0ed050..f47a48c 100644
 --- a/cmake/espeak_static.cmake
 +++ b/cmake/espeak_static.cmake
 @@ -77,6 +77,10 @@ else()
@@ -105,7 +105,7 @@ index b0ed0504..f47a48c2 100644
          COMMAND $<TARGET_FILE:audiocpp_espeak_pack> "${_espeak_build}/espeak-ng-data" "${_espeak_package}"
 diff --git a/include/engine/framework/core/llama_ggml_compat.h b/include/engine/framework/core/llama_ggml_compat.h
 new file mode 100644
-index 00000000..e87f01a5
+index 0000000..e87f01a
 --- /dev/null
 +++ b/include/engine/framework/core/llama_ggml_compat.h
 @@ -0,0 +1,209 @@
@@ -320,10 +320,10 @@ index 00000000..e87f01a5
 +#endif
 diff --git a/src/framework/core/llama_ggml_compat.cpp b/src/framework/core/llama_ggml_compat.cpp
 new file mode 100644
-index 00000000..448f0620
+index 0000000..1bcd7f8
 --- /dev/null
 +++ b/src/framework/core/llama_ggml_compat.cpp
-@@ -0,0 +1,460 @@
+@@ -0,0 +1,463 @@
 +// SPDX-License-Identifier: AGPL-3.0-only
 +// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 +
@@ -337,7 +337,6 @@ index 00000000..448f0620
 +#include <cstdio>
 +#include <cstdlib>
 +#include <cstring>
-+#include <deque>
 +#include <memory>
 +#include <stdexcept>
 +#include <string>
@@ -353,6 +352,12 @@ index 00000000..448f0620
 +
 +ggml_tensor * contiguous(ggml_context * ctx, ggml_tensor * a) {
 +    return ggml_is_contiguous(a) ? a : ggml_cont(ctx, a);
++}
++
++// llama.cpp's CUDA flash attention takes the query in F32 only.
++ggml_tensor * flash_attn_f16(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, float scale) {
++    q = q->type == GGML_TYPE_F32 ? q : ggml_cast(ctx, q, GGML_TYPE_F32);
++    return ggml_cast(ctx, ggml_flash_attn_ext(ctx, q, k, v, nullptr, scale, 0.0F, 0.0F), GGML_TYPE_F16);
 +}
 +
 +}  // namespace
@@ -467,7 +472,7 @@ index 00000000..448f0620
 +    if (causal) {
 +        missing("causal SageAttention");
 +    }
-+    return ggml_cast(ctx, ggml_flash_attn_ext(ctx, q, k, v, nullptr, scale, 0.0F, 0.0F), GGML_TYPE_F16);
++    return flash_attn_f16(ctx, q, k, v, scale);
 +}
 +
 +void ggml_graph_set_n_nodes(ggml_cgraph * graph, int n_nodes) {
@@ -552,7 +557,7 @@ index 00000000..448f0620
 +
 +ggml_tensor * ggml_flash_attn_f16_head40(
 +    ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, float scale) {
-+    return ggml_cast(ctx, ggml_flash_attn_ext(ctx, q, k, v, nullptr, scale, 0.0F, 0.0F), GGML_TYPE_F16);
++    return flash_attn_f16(ctx, q, k, v, scale);
 +}
 +
 +ggml_tensor * ggml_mul_mat_f16(ggml_context * ctx, ggml_tensor * a, ggml_tensor * b) {
@@ -590,10 +595,9 @@ index 00000000..448f0620
 +
 +ggml_cgraph * ggml_graph_slice(ggml_context * ctx, ggml_cgraph * graph, int begin, int end) {
 +    GGML_ASSERT(begin >= 0 && begin <= end && end <= graph->n_nodes);
-+    // The slice borrows the nodes and the hash set of its graph.
-+    (void) ctx;
-+    thread_local std::deque<ggml_cgraph> slices;
-+    ggml_cgraph slice = *graph;
++    // The slice borrows the nodes and the hash set of its graph; its struct lives in ctx, like external/ggml's.
++    ggml_cgraph & slice = *ggml_new_graph_custom(ctx, 1, false);
++    slice = *graph;
 +    slice.size = 0;
 +    slice.n_nodes = end - begin;
 +    slice.nodes = graph->nodes + begin;
@@ -602,8 +606,7 @@ index 00000000..448f0620
 +    slice.grads = nullptr;
 +    slice.grad_accs = nullptr;
 +    slice.uid = 0;
-+    slices.push_back(slice);
-+    return &slices.back();
++    return &slice;
 +}
 +
 +void ggml_norm_set_cuda_f16(ggml_tensor *) { missing("half precision LayerNorm"); }
@@ -785,7 +788,7 @@ index 00000000..448f0620
 +    return open_gguf(file.get(), params, path);
 +}
 diff --git a/src/framework/sampling/torch_random.cpp b/src/framework/sampling/torch_random.cpp
-index a4f36045..9b5ae513 100644
+index a4f3604..9b5ae51 100644
 --- a/src/framework/sampling/torch_random.cpp
 +++ b/src/framework/sampling/torch_random.cpp
 @@ -219,7 +219,7 @@ void fill_torch_cuda_tensor_iterator_randn(
@@ -798,7 +801,7 @@ index a4f36045..9b5ae513 100644
          throw std::runtime_error("torch CUDA TensorIterator randn fast path was requested but CUDA runtime was not built");
      }
 diff --git a/src/framework/text/espeak_data.cpp b/src/framework/text/espeak_data.cpp
-index 592d9256..a17629e5 100644
+index 592d925..20054a9 100644
 --- a/src/framework/text/espeak_data.cpp
 +++ b/src/framework/text/espeak_data.cpp
 @@ -6,6 +6,7 @@
@@ -818,28 +821,43 @@ index 592d9256..a17629e5 100644
      if (fs::file_size(package) > limit) throw std::runtime_error("eSpeak GGUF exceeds 64 MiB limit");
  #ifdef _WIN32
      std::unique_ptr<FILE, decltype(&fclose)> input(_wfopen(package.c_str(), L"rb"), fclose);
-@@ -229,4 +230,19 @@ fs::path materialize_espeak_data(const fs::path & package) {
+@@ -229,4 +230,34 @@ fs::path materialize_espeak_data(const fs::path & package) {
      }
      throw std::runtime_error("Cannot publish eSpeak cache entry");
  }
 +
++// Size and time of every extracted file; empty when one cannot be read.
++static std::string cache_state(const fs::path & data) {
++    try {
++        std::string state;
++        for (const auto & entry : fs::recursive_directory_iterator(data)) {
++            if (entry.is_symlink()) return {};
++            if (!entry.is_regular_file()) continue;
++            state += entry.path().u8string() + '|' + std::to_string(entry.file_size()) + '|' +
++                std::to_string(static_cast<long long>(entry.last_write_time().time_since_epoch().count())) + '\n';
++        }
++        return state;
++    } catch (...) { return {}; }
++}
++
 +fs::path materialize_espeak_data(const fs::path & package) {
 +    // Every request asks. Reading and comparing 18 MB is needed once per process, unless the package or the cache changed.
 +    static std::mutex mutex;
-+    static std::map<std::string, fs::path> checked;
++    static std::map<std::string, std::pair<fs::path, std::string>> checked;
 +    std::error_code error;
-+    const auto key = package.u8string() + '|' + std::to_string(fs::file_size(package, error)) + '|' +
++    const auto key = cache_base().u8string() + '|' + package.u8string() + '|' + std::to_string(fs::file_size(package, error)) + '|' +
 +        std::to_string(static_cast<long long>(fs::last_write_time(package, error).time_since_epoch().count())); // __int128 in libc++
 +    const std::lock_guard<std::mutex> lock(mutex);
-+    auto & data = checked[key];
-+    if (data.empty() || !fs::is_regular_file(data / "phontab", error)) {
++    auto & [data, state] = checked[key];
++    if (state.empty() || state != cache_state(data)) {
 +        data = unpack_espeak_data(package);
++        state = cache_state(data);
 +    }
 +    return data;
 +}
  }
 diff --git a/src/models/ace_step/vae_decoder.cpp b/src/models/ace_step/vae_decoder.cpp
-index e81bd4e2..5b29489f 100644
+index e81bd4e..5b29489 100644
 --- a/src/models/ace_step/vae_decoder.cpp
 +++ b/src/models/ace_step/vae_decoder.cpp
 @@ -833,6 +833,9 @@ public:

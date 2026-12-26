@@ -572,6 +572,8 @@ def main(argv: list[str] | None = None) -> int:
     work = Path(tempfile.mkdtemp(prefix="acpp-validate-"))
     try:
         root = unpack(bundle, work)
+        if a.ggml_dir and root == bundle:  # wire_ggml adds files: not to the caller's directory
+            root = Path(shutil.copytree(bundle, work / "bundle"))
         name = "audiocpp_server.exe" if os.name == "nt" else "audiocpp_server"
         server = root / name
         print(f"== {bundle.name}")

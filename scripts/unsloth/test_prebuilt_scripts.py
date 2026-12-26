@@ -320,6 +320,19 @@ class PrebuiltScriptsTest(unittest.TestCase):
             self.assertEqual(len(vb.failures), 2 * failures, out)  # the server's closure misses it as well
         vb.failures.clear()
 
+    def test_validating_a_slim_directory_leaves_it_alone(self):
+        self.assertEqual(self.package(), 0)
+        root, llama = self.tmp / "unpacked", self.tmp / "llama"
+        with tarfile.open(self.dist / f"audio-{TAG}-bin-ubuntu-x64-cpu.tar.gz") as t:
+            t.extractall(root)
+        llama.mkdir()
+        (llama / "libggml.so.1").write_bytes(b"")
+        before = sorted(p.name for p in root.iterdir())
+        vb.failures.clear()
+        _quiet(vb.main, ["--bundle", str(root), "--ggml-dir", str(llama), "--no-run"])
+        vb.failures.clear()
+        self.assertEqual(sorted(p.name for p in root.iterdir()), before)
+
     def test_repack_records_the_signed_server(self):
         bundle = self.tmp / "bundle"
         (bundle / "licenses").mkdir(parents=True)
