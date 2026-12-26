@@ -333,6 +333,9 @@ class PrebuiltScriptsTest(unittest.TestCase):
         vb.failures.clear()
         self.assertEqual(sorted(p.name for p in root.iterdir()), before)
 
+    def test_intel_mac_backend(self):
+        self.assertEqual([pb.backend_for("macos", "x64", a) for a in ("metal", "slim")], ["cpu", "slim"])
+
     def test_repack_records_the_signed_server(self):
         bundle = self.tmp / "bundle"
         (bundle / "licenses").mkdir(parents=True)

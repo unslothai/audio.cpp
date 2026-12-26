@@ -133,7 +133,7 @@ def sha256_file(path: Path) -> str:
 
 def backend_for(os_name: str, arch: str, accel: str) -> str:
     """The backend Studio launches the bundle with; mirrors the installer's _backend_of."""
-    if os_name == "macos" and arch == "x64":
+    if os_name == "macos" and arch == "x64" and accel != "slim":
         return "cpu"  # the Intel slice keeps the -metal name but is built with Metal off
     for b in ("metal", "cuda", "vulkan", "slim"):
         if accel.startswith(b):

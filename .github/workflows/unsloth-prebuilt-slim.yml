@@ -323,6 +323,8 @@ jobs:
     name: Assemble metadata + publish
     needs: [resolve, build, sign]
     runs-on: ubuntu-22.04-arm
+    # An automatic run and one started by hand can build the same pair: one publishes at a time.
+    concurrency: { group: "slim-publish-${{ needs.resolve.outputs.tag }}", cancel-in-progress: false }
     permissions:
       contents: write
       actions: write
@@ -360,9 +362,9 @@ jobs:
         if: needs.resolve.outputs.publish == 'true'
         run: |
           set -euxo pipefail
-          if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)" = true ]; then
-            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
-          fi
+          draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          if [ "$draft" = false ]; then echo "::notice::$TAG was published by another run"; exit 0; fi
+          if [ "$draft" = true ]; then gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag; fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --prerelease --latest=false --title "audio.cpp slim $TAG" \
             --notes "audiocpp_server ${UT} on the ggml libraries of [llama.cpp ${LT}](https://github.com/${LLAMA_REPO}/releases/tag/${LT}). Built from the source of [${FULL}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${FULL}) plus the adapter to that ggml; both source archives are attached." dist/*
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
