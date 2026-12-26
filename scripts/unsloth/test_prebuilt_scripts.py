@@ -11,6 +11,7 @@ import contextlib
 import io
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -301,6 +302,10 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self.assertEqual((entry["install_kind"], entry["backend"], entry["requires_ggml_tree"]), ("slim", "slim", tree))
         self.assertEqual((entry["requires_ggml_version"], entry["requires_ggml_commit"]), ("2.1.0", "4a00bd3"))
         self.assertEqual(entry["requires_ggml_sonames"], ["libggml-base.so.2", "libggml.so.2", "libomp.so.5"])
+        # --llama-dir may be relative, and --version runs from another directory.
+        (self.tmp / "m.c").write_text('#include <stdio.h>\nint main(void) { puts("v1"); return 0; }\n')
+        server()
+        self.assertEqual(pb._server_version(self.bin, "linux", Path(os.path.relpath(llama))), "v1")
         for missing, failures in ((None, 0), ("libomp.so.5", 1)):
             if missing:
                 (llama / missing).unlink()

@@ -528,7 +528,7 @@ def _server_version(stage: Path, os_name: str, lib_dir: Path | None = None) -> s
     exe = stage / _server_name(os_name)
     env = dict(os.environ)
     var = {"windows": "PATH", "macos": "DYLD_LIBRARY_PATH"}.get(os_name, "LD_LIBRARY_PATH")
-    env[var] = os.pathsep.join([str(stage), *([str(lib_dir)] if lib_dir else []), env.get(var, "")])
+    env[var] = os.pathsep.join([str(stage), *([str(lib_dir.resolve())] if lib_dir else []), env.get(var, "")])
     try:
         r = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=60,
                            env=env, cwd=str(stage))
