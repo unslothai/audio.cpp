@@ -269,8 +269,11 @@ class PrebuiltScriptsTest(unittest.TestCase):
         lib("ggml", "libggml.so.2", llama / "libggml-base.so.2")
         lib("cuda", "libggml-cuda.so", llama / "libggml-base.so.2")
         (self.tmp / "m.c").write_text("int main(void) { return 0; }\n")
-        subprocess.run(["gcc", "-Wl,--no-as-needed", str(self.tmp / "m.c"), "-o", str(self.bin / "audiocpp_server"),
-                        str(llama / "libggml.so.2"), str(llama / "libggml-base.so.2")], check=True)
+
+        def server(*more):
+            subprocess.run(["gcc", "-Wl,--no-as-needed", str(self.tmp / "m.c"), "-o", str(self.bin / "audiocpp_server"),
+                            str(llama / "libggml.so.2"), str(llama / "libggml-base.so.2"), *more], check=True)
+
         # What a build that compiled ggml only to link against leaves behind must not ship.
         shutil.copy2(llama / "libggml-base.so.2", self.bin)
         (self.tmp / "ggml").mkdir()
@@ -278,12 +281,21 @@ class PrebuiltScriptsTest(unittest.TestCase):
             "set(GGML_VERSION_MAJOR 2)\nset(GGML_VERSION_MINOR 1)\nset(GGML_VERSION_PATCH 0)\n")
         extra = ["--llama-dir", str(llama), "--llama-ggml-dir", str(self.tmp / "ggml"),
                  "--llama-tag", "b14000-mix-4a00bd3", "--llama-ggml-tree", tree]
+        server()
         with self.assertRaises(SystemExit):
             self.package("slim", extra=extra[:-2])
+        # LLVM's OpenMP is missing beside llama.cpp's CUDA backend.
+        server(str(llama / "libomp.so.5"))
+        with self.assertRaises(SystemExit):
+            self.package("slim", extra=extra)
+        # GCC's own ships in the bundle, so no package has to have it, although this one does.
+        shutil.copy2(pb._host_library(pb.LIBGOMP), llama / pb.LIBGOMP)
+        server(str(llama / pb.LIBGOMP))
         self.assertEqual(self.package("slim", extra=extra), 0)
         bundle = self.dist / f"audio-{TAG}-bin-ubuntu-x64-slim.tar.gz"
         with tarfile.open(bundle) as t:
-            self.assertFalse([n for n in t.getnames() if "ggml" in n or "omp" in n])
+            self.assertFalse([n for n in t.getnames() if "ggml" in n or "libomp" in n])
+            self.assertIn(pb.LIBGOMP, t.getnames())
         _quiet(pb.main, ["--emit-manifest", "--dist", str(self.dist), "--tag", TAG, "--upstream-tag", UT, "--commit", COMMIT])
         entry = json.loads((self.dist / pb.MANIFEST_NAME).read_text())["artifacts"][0]
         self.assertEqual((entry["install_kind"], entry["backend"], entry["requires_ggml_tree"]), ("slim", "slim", tree))

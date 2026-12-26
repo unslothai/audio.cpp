@@ -7,7 +7,8 @@ name: Unsloth audio.cpp prebuilt (slim, on llama.cpp's ggml)
 # unslothai/llama.cpp release, whatever its accelerator. Same pairing as whisper.cpp's slim bundles: the manifest names
 # the release (requires_llama_tag) and its ggml tree (requires_ggml_tree); the tree decides.
 #
-#   resolve   newest full release of this repo (its stamped source) + newest llama.cpp release. Their pair has the tag
+#   resolve   latest full release of this repo (its stamped source) + latest llama.cpp release, the two Studio installs:
+#             never a prerelease (a preview, or a release that was taken back). Their pair has the tag
 #             <full release>-slim-<first 12 digits of the ggml tree>; nothing to do when that is published.
 #   build     compile against that release's ggml, sign (Windows), test on its CPU package.
 #   assemble  coverage gate, manifest, checksums, publish as draft, then undraft.
@@ -15,10 +16,14 @@ name: Unsloth audio.cpp prebuilt (slim, on llama.cpp's ggml)
 # Always a PRERELEASE: Studio offers the newest normal release as the update, and versions that know nothing of slim
 # packages would otherwise find no package for their host in it.
 #
+# Studio takes it on Windows and Linux with an NVIDIA or AMD card. The macOS packages wait for llama.cpp's Metal patches:
+# they are built, but a release does not wait for them.
+#
 # The full packages (unsloth-prebuilt.yml) stay as they are; a platform where slim is slower keeps them.
 
 on:
-  # After the full release's slot, for a wake-up that never arrived.
+  # A new full release starts this workflow itself (unsloth-prebuilt.yml, reclaim). This is for a wake-up that never
+  # arrived.
   schedule:
     - cron: '11 2 * * *'
   # unslothai/llama.cpp, after it publishes. Only a wake-up: nothing is read from the payload.
@@ -85,10 +90,10 @@ jobs:
         run: |
           set -euo pipefail
           SAFE='^[A-Za-z0-9._-]+$'
-          releases() { gh api --paginate "repos/$1/releases?per_page=100" --jq '.[] | select(.draft==false) | [.published_at, .tag_name] | @tsv' | sort -r | cut -f2; }
-          releases "$GITHUB_REPOSITORY" > ours.txt
-          [ -n "$FULL" ] || FULL="$(grep -m1 -E '^v[0-9].*-unsloth\.[0-9]+$' ours.txt || true)"
-          [ -n "$LT" ] || LT="$(releases "$LLAMA_REPO" | head -n 1)"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft==false) | .tag_name' > ours.txt
+          latest() { gh api "repos/$1/releases/latest" --jq .tag_name; }
+          [ -n "$FULL" ] || FULL="$(latest "$GITHUB_REPOSITORY")"
+          [ -n "$LT" ] || LT="$(latest "$LLAMA_REPO")"
           for t in "$FULL" "$LT"; do printf '%s' "$t" | grep -qE "$SAFE" || { echo "refusing tag '$t'" >&2; exit 1; }; done
           gh release download "$FULL" --pattern audio-cpp-prebuilt-manifest.json --repo "$GITHUB_REPOSITORY"
           UT="$(jq -r .upstream_tag audio-cpp-prebuilt-manifest.json)"
@@ -135,6 +140,7 @@ jobs:
     if: needs.resolve.outputs.build == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    continue-on-error: ${{ matrix.os == 'macos' }}
     environment: ${{ matrix.os == 'windows' && 'release-signing' || '' }}
     strategy:
       fail-fast: false
@@ -187,6 +193,8 @@ jobs:
           test "$(tr -d '\r\n' < src/UNSLOTH_SOURCE_COMMIT)" = '${{ needs.resolve.outputs.commit }}'
           test -f llama_src/ggml/CMakeLists.txt
 
+      # Also on ARM64, where llama.cpp's CPU and Vulkan packages use LLVM's OpenMP but the CUDA one has only libgomp: a
+      # clang build of the server would not start there.
       - name: Toolchain (Linux)
         if: matrix.os == 'linux'
         run: |
@@ -195,15 +203,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-13 g++-13 ninja-build binutils
           { echo "CC=gcc-13"; echo "CXX=g++-13"; } >> "$GITHUB_ENV"
-
-      # llama.cpp's Linux ARM64 ggml uses LLVM's OpenMP: the same compiler keeps one OpenMP runtime in the process.
-      - name: Toolchain (Linux ARM64, clang 19)
-        if: matrix.os == 'linux' && matrix.arch == 'arm64'
-        run: |
-          set -eux
-          wget -q https://apt.llvm.org/llvm.sh && chmod +x llvm.sh && sudo ./llvm.sh 19
-          sudo apt-get install -y libomp-19-dev
-          { echo "CC=clang-19"; echo "CXX=clang++-19"; } >> "$GITHUB_ENV"
 
       - name: Toolchain (Windows)
         if: matrix.os == 'windows'
@@ -323,8 +322,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 tooling/scripts/unsloth/package_bundle.py --emit-espeak-source --dist dist --tag "$TAG"
-          for a in ubuntu-x64-slim.tar.gz ubuntu-arm64-slim.tar.gz windows-x64-slim.zip windows-arm64-slim.zip macos-arm64-slim.tar.gz macos-x64-slim.tar.gz; do
+          for a in ubuntu-x64-slim.tar.gz ubuntu-arm64-slim.tar.gz windows-x64-slim.zip windows-arm64-slim.zip; do
             [ -s "dist/audio-${TAG}-bin-$a" ] || { echo "ERROR: missing audio-${TAG}-bin-$a" >&2; exit 1; }
+          done
+          for a in macos-arm64-slim.tar.gz macos-x64-slim.tar.gz; do
+            [ -s "dist/audio-${TAG}-bin-$a" ] || echo "::warning::publishing without audio-${TAG}-bin-$a"
           done
           python3 tooling/scripts/unsloth/package_bundle.py --emit-manifest --emit-sha256 --dist dist --out dist \
             --tag "$TAG" --upstream-tag "$UT" --commit "$COMMIT" --source-repo "$GITHUB_REPOSITORY"
@@ -335,6 +337,10 @@ jobs:
         if: needs.resolve.outputs.publish == 'true'
         run: |
           set -euxo pipefail
+          # A leftover draft is a failed earlier run: replace it.
+          if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)" = true ]; then
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --prerelease --latest=false --title "audio.cpp slim $TAG" \
             --notes "audiocpp_server ${UT} on the ggml libraries of [llama.cpp ${LT}](https://github.com/${LLAMA_REPO}/releases/tag/${LT}). Built from the source of [${FULL}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${FULL}) plus the adapter to that ggml; both source archives are attached." dist/*
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
@@ -343,7 +349,7 @@ jobs:
 
   alert:
     name: Alert on failure
-    if: always() && github.event_name != 'workflow_dispatch'
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.publish)
     needs: [resolve, build, assemble]
     runs-on: ubuntu-22.04
     permissions:

@@ -423,6 +423,12 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.resolve.outputs.tag }}
     steps:
+      # Until its slim package is there, Studio gives everybody the full package of a new release.
+      - name: Start the slim package of the new release
+        if: ${{ needs.assemble.outputs.published == 'true' }}
+        continue-on-error: true
+        run: gh workflow run unsloth-prebuilt-slim.yml --repo "$GITHUB_REPOSITORY" -f "full_tag=$TAG" -f publish=true
+
       - name: Delete artifacts already published as release assets
         if: ${{ needs.assemble.outputs.published == 'true' }}
         continue-on-error: true

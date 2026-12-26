@@ -166,7 +166,8 @@ def slim_pairing(os_name: str, stage: Path, llama_dir: Path, tag: str, tree: str
         needs = _macho_refs if os_name == "macos" else _elf_needed
     here = {p.name.lower() if os_name == "windows" else p.name: p.name for p in llama_dir.iterdir()}
     fold = str.lower if os_name == "windows" else str
-    direct = [here[fold(n)] for n in needs(server) if fold(n) in here]
+    # A runtime the bundle brings along (libgomp) is not asked of the package: not every one carries it.
+    direct = [here[fold(n)] for n in needs(server) if fold(n) in here and not (stage / n).exists()]
     base = next((n for n in direct if "ggml-base" in n), None)
     if base is None:
         die(f"{server.name} does not link the ggml of {llama_dir}; it needs {', '.join(needs(server))}")
@@ -245,6 +246,8 @@ def curate(os_name: str, bin_dir: Path, stage: Path, slim: bool = False) -> list
     if slim:
         # Only the server: ggml and its OpenMP runtime come from the llama.cpp package. The engine's own threads
         # use the compiler's OpenMP, which a gcc build (libgomp) or MSVC (vcomp140) must bring along.
+        if os_name == "linux" and any(n.startswith("libomp") for n in _elf_needed(stage / server)):
+            die("the server links LLVM's OpenMP, which llama.cpp's CUDA packages do not carry; build it with gcc")
         if os_name == "linux" and LIBGOMP in _elf_needed(stage / server):
             host = _host_library(LIBGOMP)
             if host is None:
