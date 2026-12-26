@@ -11,6 +11,7 @@ import contextlib
 import io
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -314,6 +315,34 @@ class PrebuiltScriptsTest(unittest.TestCase):
             self.assertNotIn("libggml-cpp.so", out)
             self.assertEqual(len(vb.failures), 2 * failures, out)  # the server's closure misses it as well
         vb.failures.clear()
+
+    def test_repack_records_the_signed_server(self):
+        bundle = self.tmp / "bundle"
+        (bundle / "licenses").mkdir(parents=True)
+        (bundle / "licenses/COPYING").write_text("GPL")
+        (bundle / "audiocpp_server.exe").write_bytes(b"MZ signed")
+        asset = f"audio-{TAG}-bin-windows-arm64-slim.zip"
+        info = {"asset": asset, "server_sha256": "0" * 64, "requires_llama_tag": "b1-mix-2"}
+        (bundle / pb.INFO_NAME).write_text(json.dumps(info))
+        argv = ["--repack", str(bundle), "--out-dir", str(self.dist)]
+        self.assertEqual(_quiet(pb.main, argv)[0], 0)
+        self.assertEqual(pb.read_embedded_info(self.dist / asset),
+                         {**info, "server_sha256": hashlib.sha256(b"MZ signed").hexdigest()})
+        with zipfile.ZipFile(self.dist / asset) as z:
+            self.assertEqual(sorted(z.namelist()), [pb.INFO_NAME, "audiocpp_server.exe", "licenses/COPYING"])
+        (bundle / pb.INFO_NAME).write_text(json.dumps({"asset": "../x.zip"}))
+        with self.assertRaises(SystemExit):
+            _quiet(pb.main, argv)
+
+    def test_slim_build_job_gets_no_secret(self):
+        text = (HERE.parents[1] / ".github/workflows/unsloth-prebuilt-slim.yml").read_text(encoding="utf-8")
+        jobs = dict(re.findall(r"^  (\w+):\n((?:(?:    .*)?\n)+)", text.partition("\njobs:\n")[2], re.M))
+        self.assertIn("release-signing", jobs["sign"])
+        for word in ("secrets.", "release-signing"):
+            self.assertEqual([name for name, body in jobs.items() if word in body], ["sign"])
+        head = jobs["build"].partition("    steps:\n")[0]
+        self.assertNotIn("github.token", head)  # only the step that downloads may have it
+        self.assertNotIn("build_", jobs["sign"])
 
     def test_cudart_zip_and_aggregate(self):
         self.assertEqual(self.package(), 0)

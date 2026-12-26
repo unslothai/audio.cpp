@@ -10,11 +10,15 @@ name: Unsloth audio.cpp prebuilt (slim, on llama.cpp's ggml)
 #   resolve   latest full release of this repo (its stamped source) + latest llama.cpp release, the two Studio installs:
 #             never a prerelease (a preview, or a release that was taken back). Their pair has the tag
 #             <full release>-slim-<first 12 digits of the ggml tree>; nothing to do when that is published.
-#   build     compile against that release's ggml, sign (Windows), test on its CPU package.
+#   build     compile against that release's ggml, test on its CPU package. Runs foreign code, so it gets no secret.
+#   sign      Windows: sign the tested bundle. The only job with the signing secrets; it runs nothing from the bundle.
 #   assemble  coverage gate, manifest, checksums, publish as draft, then undraft.
 #
 # Always a PRERELEASE: Studio offers the newest normal release as the update, and versions that know nothing of slim
 # packages would otherwise find no package for their host in it.
+#
+# The first slim release is published by hand, after tests on real machines: until one exists, every automatic run
+# (schedule, llama.cpp, new full release) builds nothing.
 #
 # Studio takes it on Windows and Linux with an NVIDIA or AMD card. The macOS packages wait for llama.cpp's Metal patches:
 # they are built, but a release does not wait for them.
@@ -107,6 +111,8 @@ jobs:
           BUILD=true
           if grep -qxF "$TAG" ours.txt; then
             if [ "$AUTO" = true ]; then echo "$TAG is published; nothing to do"; BUILD=false; else IN_PUBLISH=false; fi
+          elif [ "$AUTO" = true ] && ! grep -qE -- '-slim-[0-9a-f]{12}$' ours.txt; then
+            echo "no slim release yet; the first one is published by hand"; BUILD=false
           fi
           PUBLISH="$IN_PUBLISH"; [ "$AUTO" != true ] || PUBLISH=true
           {
@@ -141,7 +147,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     continue-on-error: ${{ matrix.os == 'macos' }}
-    environment: ${{ matrix.os == 'windows' && 'release-signing' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -155,7 +160,6 @@ jobs:
     defaults:
       run: { shell: bash }
     env:
-      GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.resolve.outputs.tag }}
       FULL: ${{ needs.resolve.outputs.full_tag }}
       LT: ${{ needs.resolve.outputs.llama_tag }}
@@ -173,6 +177,8 @@ jobs:
         with: { name: "audio-source-${{ needs.resolve.outputs.tag }}" }
 
       - name: Unpack it beside the paired llama.cpp source and CPU package
+        env:
+          GH_TOKEN: ${{ github.token }}  # not for the whole job: the later steps run foreign code
         run: |
           set -euxo pipefail
           case '${{ matrix.os }}' in
@@ -250,17 +256,6 @@ jobs:
           $dirs | ForEach-Object { Get-ChildItem "$($_.FullName)\*.dll" } |
             Where-Object { $_.Name -match '^(vcruntime140|msvcp140|vcomp140)' } | Copy-Item -Destination $env:BIN_DIR
 
-      - name: Sign Windows binaries
-        if: matrix.os == 'windows'
-        uses: ./tooling/.github/actions/sign-windows
-        with:
-          path: ${{ env.BIN_DIR }}
-          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
-          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          azure-account: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
-          azure-certificate-profile: ${{ secrets.AZURE_CERTIFICATE_PROFILE_NAME }}
-
       - name: Package
         run: |
           set -eux
@@ -269,13 +264,6 @@ jobs:
             --source-repo "$GITHUB_REPOSITORY" --os '${{ matrix.os }}' --arch '${{ matrix.arch }}' --accel slim \
             --min-os '${{ matrix.min_os }}' --espeak-commit '${{ needs.resolve.outputs.espeak_commit }}' --full-release "$FULL" \
             --llama-dir llama_cpu --llama-ggml-dir llama_src/ggml --llama-tag "$LT" --llama-ggml-tree '${{ needs.resolve.outputs.ggml_tree }}'
-
-      - name: Verify every PE in the bundle is signed
-        if: matrix.os == 'windows'
-        shell: pwsh
-        run: |
-          & tooling/.github/scripts/assert-windows-bundle-signed.ps1 -Path @("dist/$env:ASSET")
-          exit $LASTEXITCODE
 
       - name: Cache smoke models
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -290,14 +278,74 @@ jobs:
       - name: Upload bundle artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
         with:
-          name: audio-${{ needs.resolve.outputs.tag }}-${{ matrix.os }}-${{ matrix.arch }}-slim
+          # "unsigned-" keeps the Windows ones out of assemble's audio-* download.
+          name: ${{ matrix.os == 'windows' && 'unsigned-' || '' }}audio-${{ needs.resolve.outputs.tag }}-${{ matrix.os }}-${{ matrix.arch }}-slim
           path: dist/audio-*-slim.*
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    name: Sign windows/${{ matrix.arch }}
+    needs: [resolve, build]
+    runs-on: windows-2022
+    timeout-minutes: 30
+    environment: release-signing
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    defaults:
+      run: { shell: pwsh }
+    env:
+      ASSET: audio-${{ needs.resolve.outputs.tag }}-bin-windows-${{ matrix.arch }}-slim.zip
+    steps:
+      - name: Checkout build tooling (this repo)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with: { path: tooling, persist-credentials: false }
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with: { python-version: '3.13' }
+
+      - name: Download the tested bundle
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53  # v6.0.0
+        with: { name: "unsigned-audio-${{ needs.resolve.outputs.tag }}-windows-${{ matrix.arch }}-slim", path: unsigned }
+
+      - name: Unpack
+        run: |
+          python -m zipfile -e "unsigned/$env:ASSET" bundle
+          exit $LASTEXITCODE
+
+      - name: Sign Windows binaries
+        uses: ./tooling/.github/actions/sign-windows
+        with:
+          path: ${{ github.workspace }}/bundle
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-account: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          azure-certificate-profile: ${{ secrets.AZURE_CERTIFICATE_PROFILE_NAME }}
+
+      - name: Pack again
+        run: |
+          python tooling/scripts/unsloth/package_bundle.py --repack bundle --out-dir dist
+          exit $LASTEXITCODE
+
+      - name: Verify every PE in the bundle is signed
+        run: |
+          & tooling/.github/scripts/assert-windows-bundle-signed.ps1 -Path @("dist/$env:ASSET")
+          exit $LASTEXITCODE
+
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        with:
+          name: audio-${{ needs.resolve.outputs.tag }}-windows-${{ matrix.arch }}-slim
+          path: dist/audio-*-slim.zip
           if-no-files-found: error
           retention-days: 7
 
   assemble:
     name: Assemble metadata + publish
-    needs: [resolve, build]
+    needs: [resolve, build, sign]
     runs-on: ubuntu-22.04-arm
     permissions:
       contents: write
@@ -344,13 +392,18 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --prerelease --latest=false --title "audio.cpp slim $TAG" \
             --notes "audiocpp_server ${UT} on the ggml libraries of [llama.cpp ${LT}](https://github.com/${LLAMA_REPO}/releases/tag/${LT}). Built from the source of [${FULL}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${FULL}) plus the adapter to that ggml; both source archives are attached." dist/*
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          # Studio finds the newest full release among the 30 newest of any kind: keep 20 slim ones, so it stays in there.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft==false and .prerelease)
+              | select(.tag_name | test("-slim-[0-9a-f]{12}$")) | [.published_at, .tag_name] | @tsv' \
+            | sort -r | tail -n +21 | cut -f2 \
+            | while read -r old; do gh release delete "$old" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag < /dev/null || true; done
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate -q '.artifacts[].id' \
             | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --silent || true; done
 
   alert:
     name: Alert on failure
     if: always() && (github.event_name != 'workflow_dispatch' || inputs.publish)
-    needs: [resolve, build, assemble]
+    needs: [resolve, build, sign, assemble]
     runs-on: ubuntu-22.04
     permissions:
       contents: read

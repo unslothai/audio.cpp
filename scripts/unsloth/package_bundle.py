@@ -21,6 +21,9 @@ Modes:
                       and the info records which one (requires_llama_tag /
                       requires_ggml_*, the fields of whisper.cpp's slim bundles).
 
+  --repack DIR        Zip an unpacked Windows bundle again after signing changed
+                      its files; the info gets the new server_sha256.
+
   --cudart-dir DIR    Windows only: zip the CUDA runtime DLLs of one CUDA line
                       into audio-<tag>-cudart-windows-<arch>-<accel>.zip, the
                       companion Studio downloads unless torch ships the line.
@@ -596,6 +599,23 @@ def do_package(a: argparse.Namespace) -> int:
     return 0
 
 
+def do_repack(a: argparse.Namespace) -> int:
+    stage = Path(a.repack)
+    if not a.out_dir or not (stage / INFO_NAME).is_file():
+        die(f"--repack needs --out-dir and an unpacked bundle with {INFO_NAME}")
+    info = json.loads((stage / INFO_NAME).read_text(encoding="utf-8"))
+    m = BUNDLE_RE.match(info.get("asset") or "")
+    if not m or m.group("os") != "windows":
+        die(f"--repack is for Windows bundles, not {info.get('asset')!r}")
+    info["server_sha256"] = sha256_file(stage / _server_name("windows"))
+    (stage / INFO_NAME).write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+    out = Path(a.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    _zip(stage, out / info["asset"])
+    print(f"wrote {out / info['asset']}")
+    return 0
+
+
 def do_cudart(a: argparse.Namespace) -> int:
     for k in ("tag", "arch", "accel", "out_dir"):
         if not getattr(a, k):
@@ -717,6 +737,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--emit-espeak-source", action="store_true")
     ap.add_argument("--dist", help="aggregate: dir holding the built archives")
     ap.add_argument("--out", help="aggregate: dir for the sidecars (default --dist)")
+    ap.add_argument("--repack", help="unpacked Windows bundle to zip again after signing")
     ap.add_argument("--cudart-dir", help="Windows: dir holding one CUDA line's runtime DLLs")
     ap.add_argument("--bin-dir")
     ap.add_argument("--src-dir")
@@ -747,6 +768,8 @@ def main(argv: list[str] | None = None) -> int:
             if not getattr(a, req):
                 die(f"aggregate mode needs --{req.replace('_', '-')}")
         return do_aggregate(a)
+    if a.repack:
+        return do_repack(a)
     if a.cudart_dir:
         return do_cudart(a)
     return do_package(a)
