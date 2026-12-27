@@ -34,9 +34,9 @@ on:
 permissions:
   contents: read
 
-# Automatic runs wait for each other: resolve then sees what was published. Only the newest waiting run is kept.
+# GitHub keeps only the newest waiting run of a group: an announced llama.cpp release has its own, or the nightly run could replace it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'auto' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.client_payload.llama_tag || 'auto' }}
   cancel-in-progress: false
 
 env:

@@ -103,6 +103,8 @@ The orchestrator wakes up three ways, all running the same `resolve`:
   unslothai/audio.cpp and **Contents: read and write**, the permission
   `POST /repos/{owner}/{repo}/dispatches` requires); without it the step warns
   and the daily schedule still publishes.
+  The slim workflow (`unsloth-prebuilt-slim.yml`) gets the same event and does read
+  `client_payload.llama_tag`: it builds for that llama.cpp release.
 - `workflow_dispatch` (above).
 
 An automatic run resolves `latest`: the newest non-draft, non-prerelease
