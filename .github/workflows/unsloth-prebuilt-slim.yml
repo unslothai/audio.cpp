@@ -61,7 +61,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       FULL: ${{ inputs.full_tag }}
-      LT: ${{ inputs.llama_tag }}
+      # llama.cpp says which release it published: that one waits as a prerelease until whisper.cpp has built for it,
+      # so `latest` still names the one before.
+      LT: ${{ inputs.llama_tag || github.event.client_payload.llama_tag }}
       AUTO: ${{ github.event_name != 'workflow_dispatch' }}
       IN_PUBLISH: ${{ inputs.publish }}
     steps:
