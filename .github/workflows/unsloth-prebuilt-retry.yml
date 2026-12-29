@@ -22,7 +22,9 @@ name: Unsloth audio.cpp prebuilt retry
 
 on:
   workflow_run:
-    workflows: ['Unsloth audio.cpp prebuilt (full release)']
+    workflows:
+      - 'Unsloth audio.cpp prebuilt (full release)'
+      - "Unsloth audio.cpp prebuilt (slim, on llama.cpp's ggml)"
     types: [completed]
 
 permissions:

@@ -423,6 +423,14 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.resolve.outputs.tag }}
     steps:
+      - name: Start the slim package of the new release
+        if: ${{ needs.assemble.outputs.published == 'true' }}
+        continue-on-error: true
+        run: |
+          tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft==false) | .tag_name')"
+          grep -qE -- '-slim-[0-9a-f]{12}$' <<<"$tags" || { echo "no slim release yet; nothing to start"; exit 0; }
+          gh workflow run unsloth-prebuilt-slim.yml --repo "$GITHUB_REPOSITORY" -f "full_tag=$TAG" -f publish=true
+
       - name: Delete artifacts already published as release assets
         if: ${{ needs.assemble.outputs.published == 'true' }}
         continue-on-error: true
