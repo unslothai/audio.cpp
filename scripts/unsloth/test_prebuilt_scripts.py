@@ -399,6 +399,8 @@ class PrebuiltScriptsTest(unittest.TestCase):
             self.assertIn("--prerelease --latest=false", command)
         slim = (flows / "unsloth-prebuilt-slim.yml").read_text(encoding="utf-8")
         self.assertLess(slim.index('gh release edit "$TAG"'), slim.index('gh release edit "$FULL"'))
+        # A retry finds the slim package published: resolve's publish is false then, and the release would wait forever.
+        self.assertRegex(slim, r"Let Studio see the full release\n +if: github\.event_name != 'workflow_dispatch' \|\| inputs\.publish\n")
         for text, tag in ((full, "$TAG"), (slim, "$FULL")):
             self.assertIn(f'tooling/scripts/unsloth/release_waits.sh "{tag}"', text)
 

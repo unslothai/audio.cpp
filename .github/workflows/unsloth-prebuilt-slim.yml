@@ -8,7 +8,7 @@ name: Unsloth audio.cpp prebuilt (slim, on llama.cpp's ggml)
 # build runs foreign code and gets no secret; sign has the signing secrets and runs nothing from the bundle.
 
 on:
-  # Backstop: unsloth-prebuilt.yml starts this workflow when a full release is published; this covers a missed start.
+  # Backstop for a missed llama.cpp release. unsloth-prebuilt.yml starts this workflow for a new full release, daily while that one waits.
   schedule:
     - cron: '11 2 * * *'
   repository_dispatch:
@@ -386,8 +386,9 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate -q '.artifacts[].id' \
             | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --silent || true; done
 
+      # Not resolve's publish: it is false once the slim package is out, and a retry would never end the wait.
       - name: Let Studio see the full release
-        if: needs.resolve.outputs.publish == 'true'
+        if: github.event_name != 'workflow_dispatch' || inputs.publish
         run: |
           set -euo pipefail
           bash tooling/scripts/unsloth/release_waits.sh "$FULL" || { echo "$FULL does not wait"; exit 0; }
