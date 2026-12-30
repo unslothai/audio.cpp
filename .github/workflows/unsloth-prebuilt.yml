@@ -430,10 +430,13 @@ jobs:
         with: { path: tooling, persist-credentials: false }
 
       # Again on every daily run while the release waits: a slim build that failed is tried once more.
+      # The newest full release, not this run's tag: one published by hand may have a tag that no daily run resolves.
       - name: Start the slim package of a release that waits for it
-        if: ${{ needs.assemble.outputs.published == 'true' || (needs.resolve.outputs.exists == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish)) }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
         continue-on-error: true
         run: |
+          TAG="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '[.[] | select(.draft==false and (.tag_name | test("-slim-[0-9a-f]{12}$") | not))] | max_by(.published_at) | .tag_name')"
           bash tooling/scripts/unsloth/release_waits.sh "$TAG" || { echo "$TAG does not wait for a slim package"; exit 0; }
           gh workflow run unsloth-prebuilt-slim.yml --repo "$GITHUB_REPOSITORY" -f "full_tag=$TAG" -f publish=true
 
