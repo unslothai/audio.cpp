@@ -105,6 +105,12 @@ The orchestrator wakes up three ways, all running the same `resolve`:
   and the daily schedule still publishes.
   The slim workflow (`unsloth-prebuilt-slim.yml`) gets the same event and does read
   `client_payload.llama_tag`: it builds for that llama.cpp release.
+
+A new full release is published as a **prerelease**, which Studio never takes. The slim workflow makes it the newest
+release as soon as its slim package is published. If that build fails, the release keeps waiting, Studio stays on the
+one before, and the daily run tries the slim build again. To release a full package without a slim one, clear the
+prerelease mark by hand.
+
 - `workflow_dispatch` (above).
 
 An automatic run resolves `latest`: the newest non-draft, non-prerelease

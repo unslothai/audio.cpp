@@ -371,6 +371,37 @@ class PrebuiltScriptsTest(unittest.TestCase):
             for bad in ("", "x'; id; #", f"{good[name]}\nx'; id; #", "$(id)", "a b"):
                 self.assertFalse(passes({**good, name: bad}), (name, bad))
 
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "needs bash and jq")
+    def test_a_full_release_waits_only_for_its_slim_package(self):
+        gh = self.tmp / "fake-gh" / "gh"
+        gh.parent.mkdir()
+        gh.write_text('#!/bin/sh\nfor last; do :; done\nprintf %s "$RELEASE" | jq "$last"\n')
+        gh.chmod(0o755)
+
+        def waits(draft, prerelease, body):
+            release = json.dumps({"isDraft": draft, "isPrerelease": prerelease, "body": body})
+            env = {**os.environ, "PATH": f"{gh.parent}{os.pathsep}{os.environ['PATH']}", "RELEASE": release,
+                   "GITHUB_REPOSITORY": "unslothai/audio.cpp"}
+            return subprocess.run(["bash", str(HERE / "release_waits.sh"), "v1"], env=env).returncode == 0
+
+        self.assertTrue(waits(False, True, "Automated prebuilt.\nIt was not withdrawn: all is well."))
+        self.assertTrue(waits(False, True, None))
+        self.assertFalse(waits(False, False, "Automated prebuilt."))
+        self.assertFalse(waits(True, True, "Automated prebuilt."))
+        self.assertFalse(waits(False, True, "Automated prebuilt.\n\nWithdrawn: songs were silent."))
+
+    def test_studio_sees_a_full_release_only_with_its_slim_package(self):
+        flows = HERE.parents[1] / ".github/workflows"
+        full = (flows / "unsloth-prebuilt.yml").read_text(encoding="utf-8")
+        published = re.findall(r'gh release (?:create|edit) "\$TAG"(?:[^\n]*\\\n)*[^\n]*', full)
+        self.assertEqual(len(published), 2)
+        for command in published:
+            self.assertIn("--prerelease --latest=false", command)
+        slim = (flows / "unsloth-prebuilt-slim.yml").read_text(encoding="utf-8")
+        self.assertLess(slim.index('gh release edit "$TAG"'), slim.index('gh release edit "$FULL"'))
+        for text, tag in ((full, "$TAG"), (slim, "$FULL")):
+            self.assertIn(f'tooling/scripts/unsloth/release_waits.sh "{tag}"', text)
+
     def test_slim_build_job_gets_no_secret(self):
         text = (HERE.parents[1] / ".github/workflows/unsloth-prebuilt-slim.yml").read_text(encoding="utf-8")
         jobs = dict(re.findall(r"^  (\w+):\n((?:(?:    .*)?\n)+)", text.partition("\njobs:\n")[2], re.M))

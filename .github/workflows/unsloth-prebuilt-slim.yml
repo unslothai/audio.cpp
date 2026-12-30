@@ -386,6 +386,13 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate -q '.artifacts[].id' \
             | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --silent || true; done
 
+      - name: Let Studio see the full release
+        if: needs.resolve.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          bash tooling/scripts/unsloth/release_waits.sh "$FULL" || { echo "$FULL does not wait"; exit 0; }
+          gh release edit "$FULL" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+
   alert:
     name: Alert on failure
     if: always() && (github.event_name != 'workflow_dispatch' || inputs.publish)
