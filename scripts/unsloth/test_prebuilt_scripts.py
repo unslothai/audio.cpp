@@ -375,12 +375,14 @@ class PrebuiltScriptsTest(unittest.TestCase):
     def test_a_full_release_waits_only_for_its_slim_package(self):
         gh = self.tmp / "fake-gh" / "gh"
         gh.parent.mkdir()
-        gh.write_text('#!/bin/sh\nfor last; do :; done\nprintf %s "$RELEASE" | jq "$last"\n')
+        gh.write_text('#!/bin/sh\nfor last; do :; done\n[ "$3" = v1 ] || RELEASE="$LATEST"\nprintf %s "$RELEASE" | jq -r "$last"\n')
         gh.chmod(0o755)
 
-        def waits(draft, prerelease, body):
-            release = json.dumps({"isDraft": draft, "isPrerelease": prerelease, "body": body})
+        def waits(draft, prerelease, body, latest="2026-12-25T11:50:14Z"):
+            release = json.dumps({"isDraft": draft, "isPrerelease": prerelease, "body": body,
+                                  "publishedAt": "2026-12-30T02:55:36Z"})
             env = {**os.environ, "PATH": f"{gh.parent}{os.pathsep}{os.environ['PATH']}", "RELEASE": release,
+                   "LATEST": json.dumps({"publishedAt": latest}),
                    "GITHUB_REPOSITORY": "unslothai/audio.cpp"}
             return subprocess.run(["bash", str(HERE / "release_waits.sh"), "v1"], env=env).returncode == 0
 
@@ -389,6 +391,7 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self.assertFalse(waits(False, False, "Automated prebuilt."))
         self.assertFalse(waits(True, True, "Automated prebuilt."))
         self.assertFalse(waits(False, True, "Automated prebuilt.\n\nWithdrawn: songs were silent."))
+        self.assertFalse(waits(False, True, "Automated prebuilt.", latest="2026-12-30T09:00:00Z"))
 
     def test_studio_sees_a_full_release_only_with_its_slim_package(self):
         flows = HERE.parents[1] / ".github/workflows"

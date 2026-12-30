@@ -431,7 +431,7 @@ jobs:
 
       # Again on every daily run while the release waits: a slim build that failed is tried once more.
       - name: Start the slim package of a release that waits for it
-        if: ${{ needs.assemble.outputs.published == 'true' || needs.resolve.outputs.exists == 'true' }}
+        if: ${{ needs.assemble.outputs.published == 'true' || (needs.resolve.outputs.exists == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish)) }}
         continue-on-error: true
         run: |
           bash tooling/scripts/unsloth/release_waits.sh "$TAG" || { echo "$TAG does not wait for a slim package"; exit 0; }

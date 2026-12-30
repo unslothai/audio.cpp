@@ -108,9 +108,9 @@ The orchestrator wakes up three ways, all running the same `resolve`:
 - `workflow_dispatch` (above).
 
 A new full release is published as a **prerelease**, which Studio never takes. The slim workflow makes it the newest
-release as soon as its slim package is published. If that build fails, the release keeps waiting, Studio stays on the
-one before, and the daily run tries the slim build again. To release a full package without a slim one, clear the
-prerelease mark by hand.
+release as soon as its slim package for the newest llama.cpp is published. If that build fails, the release keeps
+waiting, Studio stays on the one before, and the daily run tries the slim build again. To release a full package
+without a slim one, clear the prerelease mark by hand.
 
 An automatic run resolves `latest`: the newest non-draft, non-prerelease
 0xShug0/audio.cpp release whose tag looks like `v<version>[-label]` and that has
