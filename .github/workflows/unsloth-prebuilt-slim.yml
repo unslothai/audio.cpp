@@ -391,11 +391,12 @@ jobs:
         if: github.event_name != 'workflow_dispatch' || inputs.publish
         run: |
           set -euo pipefail
-          bash tooling/scripts/unsloth/release_waits.sh "$FULL" || { echo "$FULL does not wait"; exit 0; }
           # A package for an older llama.cpp does not help a PC that has the newest one.
           tree="$(gh release download --repo "$LLAMA_REPO" --pattern llama-prebuilt-manifest.json --output - | jq -r .ggml_tree)"
           gh release view "${FULL}-slim-${tree:0:12}" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -qx false \
-            || { echo "::warning::$FULL still waits: no slim package for the newest llama.cpp"; exit 0; }
+            || { echo "$FULL has no slim package for the newest llama.cpp"; exit 0; }
+          # Last, so that a newer release which went out meanwhile keeps its place.
+          bash tooling/scripts/unsloth/release_waits.sh "$FULL" || { echo "$FULL does not wait"; exit 0; }
           gh release edit "$FULL" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
 
   alert:

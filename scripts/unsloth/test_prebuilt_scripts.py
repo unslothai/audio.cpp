@@ -391,6 +391,7 @@ class PrebuiltScriptsTest(unittest.TestCase):
         self.assertFalse(waits(False, False, "Automated prebuilt."))
         self.assertFalse(waits(True, True, "Automated prebuilt."))
         self.assertFalse(waits(False, True, "Automated prebuilt.\n\nWithdrawn: songs were silent."))
+        self.assertFalse(waits(False, True, "Withdrawn:\nSongs were silent."))
         self.assertFalse(waits(False, True, "Automated prebuilt.", latest="2026-12-30T09:00:00Z"))
 
     def test_studio_sees_a_full_release_only_with_its_slim_package(self):
