@@ -386,23 +386,38 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate -q '.artifacts[].id' \
             | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --silent || true; done
 
-      # Not resolve's publish: it is false once the slim package is out, and a retry would never end the wait.
-      - name: Let Studio see the full release
-        if: github.event_name != 'workflow_dispatch' || inputs.publish
+  promote:
+    name: Let Studio see the full release
+    needs: [resolve, assemble]
+    # Not resolve's publish: it is false once the slim package is out, and a retry would never end the wait.
+    if: github.event_name != 'workflow_dispatch' || inputs.publish
+    runs-on: ubuntu-22.04-arm
+    # One at a time for all releases: an older one must not go out over a newer one.
+    concurrency: { group: slim-promote, cancel-in-progress: false }
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FULL: ${{ needs.resolve.outputs.full_tag }}
+    steps:
+      - name: Checkout build tooling (this repo)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with: { path: tooling, persist-credentials: false }
+
+      - name: Make it the newest release
         run: |
           set -euo pipefail
+          bash tooling/scripts/unsloth/release_waits.sh "$FULL" || { echo "$FULL does not wait"; exit 0; }
           # A package for an older llama.cpp does not help a PC that has the newest one.
           tree="$(gh release download --repo "$LLAMA_REPO" --pattern llama-prebuilt-manifest.json --output - | jq -r .ggml_tree)"
           gh release view "${FULL}-slim-${tree:0:12}" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -qx false \
-            || { echo "$FULL has no slim package for the newest llama.cpp"; exit 0; }
-          # Last, so that a newer release which went out meanwhile keeps its place.
-          bash tooling/scripts/unsloth/release_waits.sh "$FULL" || { echo "$FULL does not wait"; exit 0; }
+            || { echo "::warning::$FULL still waits: no slim package for the newest llama.cpp"; exit 0; }
           gh release edit "$FULL" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
 
   alert:
     name: Alert on failure
     if: always() && (github.event_name != 'workflow_dispatch' || inputs.publish)
-    needs: [resolve, build, sign, assemble]
+    needs: [resolve, build, sign, assemble, promote]
     runs-on: ubuntu-22.04
     permissions:
       contents: read
