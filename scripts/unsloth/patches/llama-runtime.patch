@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index e673bbd..dd7e846 100644
+index e8b15de..031a31d 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -445,7 +445,48 @@ if (NOT EXISTS "${AUDIOCPP_GGML_SOURCE_DIR}/CMakeLists.txt")
@@ -52,7 +52,7 @@ index e673bbd..dd7e846 100644
  add_subdirectory(external/sentencepiece EXCLUDE_FROM_ALL)
  
  add_compile_options(
-@@ -3745,6 +3786,16 @@ add_library(engine_runtime STATIC
+@@ -3834,6 +3875,16 @@ add_library(engine_runtime STATIC
      src/framework/runtime/registry.cpp
      ${AUDIOCPP_RUNTIME_OBJECTS}
  )
@@ -102,10 +102,10 @@ index b0ed050..f47a48c 100644
          COMMAND $<TARGET_FILE:audiocpp_espeak_pack> "${_espeak_build}/espeak-ng-data" "${_espeak_package}"
 diff --git a/include/engine/framework/core/llama_ggml_compat.h b/include/engine/framework/core/llama_ggml_compat.h
 new file mode 100644
-index 0000000..55d0c4a
+index 0000000..e952eef
 --- /dev/null
 +++ b/include/engine/framework/core/llama_ggml_compat.h
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,232 @@
 +// SPDX-License-Identifier: AGPL-3.0-only
 +// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 +//
@@ -146,6 +146,13 @@ index 0000000..55d0c4a
 +ggml_tensor * ggml_sage_attn2(
 +    ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, float scale, bool causal);
 +void ggml_graph_set_n_nodes(ggml_cgraph * graph, int n_nodes);
++enum ggml_col2im_1d_layout { GGML_COL2IM_1D_LAYOUT_CHANNELS_FIRST, GGML_COL2IM_1D_LAYOUT_CHANNELS_LAST };
++inline ggml_tensor * ggml_col2im_1d_ext(
++    ggml_context * ctx, ggml_tensor * a, int s0, int oc, int p0, ggml_col2im_1d_layout layout) {
++    ggml_tensor * out = ggml_col2im_1d(ctx, a, s0, oc, p0);
++    return layout == GGML_COL2IM_1D_LAYOUT_CHANNELS_LAST ? ggml_cont(ctx, ggml_transpose(ctx, out)) : out;
++}
++constexpr ggml_op GGML_OP_SNAKE_1D = GGML_OP_COUNT;  // only compared with: ggml_snake_1d is five operations here
 +
 +// llama.cpp's strided views refuse a source whose dim 0 is not contiguous (a transposed one). external/ggml makes the
 +// view, and the engine sets the strides itself or reads elements that are contiguous after all.
@@ -215,7 +222,7 @@ index 0000000..55d0c4a
 +    int lp2, int rp2, ggml_type dst_type);
 +
 +// Hints that only pick a faster kernel in external/ggml. The result is the same without them.
-+enum ggml_mul_mat_lowering { GGML_MUL_MAT_LOWERING_DEFAULT, GGML_MUL_MAT_LOWERING_CUDA_NVFP4_F16_ACTIVATION, GGML_MUL_MAT_LOWERING_CUDA_TILE_F16_ACCUM_OUTPUT, GGML_MUL_MAT_LOWERING_VULKAN_F32_INPUTS, GGML_MUL_MAT_LOWERING_METAL_F32_INPUTS, GGML_MUL_MAT_LOWERING_VULKAN_Q4_0_F32_INPUTS };
++enum ggml_mul_mat_lowering { GGML_MUL_MAT_LOWERING_DEFAULT, GGML_MUL_MAT_LOWERING_CUDA_NVFP4_F16_ACTIVATION, GGML_MUL_MAT_LOWERING_CUDA_TILE_F16_ACCUM_OUTPUT, GGML_MUL_MAT_LOWERING_VULKAN_F32_INPUTS, GGML_MUL_MAT_LOWERING_METAL_F32_INPUTS, GGML_MUL_MAT_LOWERING_VULKAN_Q4_0_F32_INPUTS, GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR };
 +inline void ggml_mul_mat_set_lowering(ggml_tensor *, ggml_mul_mat_lowering) {}
 +enum ggml_concat_lowering { GGML_CONCAT_LOWERING_DEFAULT, GGML_CONCAT_LOWERING_CUDA_CONTIGUOUS_4D };
 +inline void ggml_concat_set_lowering(ggml_tensor *, ggml_concat_lowering) {}
@@ -227,7 +234,8 @@ index 0000000..55d0c4a
 +inline void ggml_im2col_3d_set_lowering(ggml_tensor *, ggml_im2col_3d_lowering) {}
 +enum ggml_conv_2d_dw_lowering { GGML_CONV_2D_DW_LOWERING_DEFAULT, GGML_CONV_2D_DW_LOWERING_CUDA_ROWS };
 +inline void ggml_conv_2d_dw_set_lowering(ggml_tensor *, ggml_conv_2d_dw_lowering) {}
-+enum ggml_flash_attn_ext_lowering { GGML_FLASH_ATTN_EXT_LOWERING_DEFAULT, GGML_FLASH_ATTN_EXT_LOWERING_CUDA_TILE_128 };
++// llama.cpp's Vulkan attention always raises the FP16 headroom that the last one asks for.
++enum ggml_flash_attn_ext_lowering { GGML_FLASH_ATTN_EXT_LOWERING_DEFAULT, GGML_FLASH_ATTN_EXT_LOWERING_CUDA_TILE_128, GGML_FLASH_ATTN_EXT_LOWERING_VULKAN_KQ_MAX_OFFSET };
 +inline void ggml_flash_attn_ext_set_lowering(ggml_tensor *, ggml_flash_attn_ext_lowering) {}
 +enum ggml_rms_norm_channels_lowering { GGML_RMS_NORM_CHANNELS_LOWERING_DEFAULT, GGML_RMS_NORM_CHANNELS_LOWERING_CUDA_COALESCED };
 +inline void ggml_rms_norm_channels_set_lowering(ggml_tensor *, ggml_rms_norm_channels_lowering) {}
@@ -267,6 +275,7 @@ index 0000000..55d0c4a
 +    const bool standard = impl == nullptr || *impl == 0 || std::string_view(impl) == "default";
 +    return standard ? ggml_backend_dev_init(device, params) : nullptr;
 +}
++inline const char * ggml_backend_get_impl(ggml_backend_t) { return "default"; }
 +
 +using ggml_backend_region_callback = ggml_status (*)(ggml_backend_t backend, ggml_cgraph * region, void * user_data);
 +struct ggml_backend_graph_region {
