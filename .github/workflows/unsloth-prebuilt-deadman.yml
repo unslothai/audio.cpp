@@ -9,7 +9,8 @@ name: Unsloth audio.cpp prebuilt dead-man check
 #
 # It asks the question the orchestrator's resolve asks, from the outside: has
 # the newest aged upstream 0xShug0/audio.cpp release been published here at
-# any <tag>-unsloth.<N>? Once that release has been aged for longer than
+# any <tag>-unsloth.<N>? A prerelease that waits for its slim package does not
+# count, one that was taken back does. Once that release has been aged for longer than
 # PUBLISH_GRACE_HOURS with no such release, the pipeline is broken.
 
 on:
@@ -62,7 +63,8 @@ jobs:
 
           # Fail open on an unreadable list: no alert on a guess.
           if ! OURS="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-                 --jq ".[] | select(.draft==false) | .tag_name | select(startswith(\"${UT}-unsloth.\"))")"; then
+                 --jq ".[] | select(.draft==false and (.prerelease==false or ((.body // \"\") | test(\"(^|\\n)[ \\t]*withdrawn:\"; \"i\"))))
+                       | .tag_name | select(startswith(\"${UT}-unsloth.\"))")"; then
             echo "::warning::could not read this repository's releases; skipping this check"
             echo "status=skip" >> "$GITHUB_OUTPUT"
             exit 0
@@ -88,14 +90,14 @@ jobs:
           echo "status=failure" >> "$GITHUB_OUTPUT"
           {
             echo 'details<<ALERT_EOF'
-            echo "Upstream audio.cpp \`${UT}\` has been eligible for **${AGED_H}h** (threshold ${PUBLISH_GRACE_HOURS}h) and no \`${UT}-unsloth.<N>\` release exists here."
+            echo "Upstream audio.cpp \`${UT}\` has been eligible for **${AGED_H}h** (threshold ${PUBLISH_GRACE_HOURS}h) and no \`${UT}-unsloth.<N>\` release is out here (a prerelease waits for its slim package)."
             echo
             echo "| | |"
             echo "|---|---|"
             echo "| newest aged upstream release | \`${UT}\`, published ${UPUB} |"
             echo "| newest release here | ${NEWEST:-none} |"
             echo
-            echo "Check whether the scheduled run fired, whether llama.cpp's notify step reached this repo, and the last run of \`Unsloth audio.cpp prebuilt (full release)\`."
+            echo "Check whether the scheduled run fired, whether llama.cpp's notify step reached this repo, and the last runs of \`Unsloth audio.cpp prebuilt (full release)\` and of the slim one."
             echo 'ALERT_EOF'
           } >> "$GITHUB_OUTPUT"
 

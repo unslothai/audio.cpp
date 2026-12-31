@@ -403,9 +403,11 @@ jobs:
           # no `workflows` permission, so GitHub refuses (403) a tag on a commit whose workflow
           # files differ from the default branch, e.g. this run's SHA after a later push. The
           # built source commit is in the notes and the stamped source tarballs.
-          gh release create "$TAG" --repo "$REPO" --draft \
+          # A prerelease until its slim package exists, then unsloth-prebuilt-slim.yml makes it the newest release:
+          # Studio would otherwise send every PC with a graphics card to the full package, 5 to 15 times the download.
+          gh release create "$TAG" --repo "$REPO" --draft --prerelease --latest=false \
             --title "audio.cpp prebuilt $TAG" --notes "$NOTES" dist/*
-          gh release edit "$TAG" --repo "$REPO" --draft=false
+          gh release edit "$TAG" --repo "$REPO" --draft=false --prerelease --latest=false
           [ "$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft)" = "false" ]
           echo "published=true" >> "$GITHUB_OUTPUT"
 
@@ -423,12 +425,19 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.resolve.outputs.tag }}
     steps:
-      - name: Start the slim package of the new release
-        if: ${{ needs.assemble.outputs.published == 'true' }}
+      - name: Checkout build tooling (this repo)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with: { path: tooling, persist-credentials: false }
+
+      # Again on every daily run while the release waits: a slim build that failed is tried once more.
+      # The newest full release, not this run's tag: one published by hand may have a tag that no daily run resolves.
+      - name: Start the slim package of a release that waits for it
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
         continue-on-error: true
         run: |
-          tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft==false) | .tag_name')"
-          grep -qE -- '-slim-[0-9a-f]{12}$' <<<"$tags" || { echo "no slim release yet; nothing to start"; exit 0; }
+          TAG="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '[.[] | select(.draft==false and (.tag_name | test("-slim-[0-9a-f]{12}$") | not))] | max_by(.published_at) | .tag_name')"
+          bash tooling/scripts/unsloth/release_waits.sh "$TAG" || { echo "$TAG does not wait for a slim package"; exit 0; }
           gh workflow run unsloth-prebuilt-slim.yml --repo "$GITHUB_REPOSITORY" -f "full_tag=$TAG" -f publish=true
 
       - name: Delete artifacts already published as release assets
