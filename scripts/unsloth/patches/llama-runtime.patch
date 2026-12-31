@@ -102,10 +102,10 @@ index b0ed050..f47a48c 100644
          COMMAND $<TARGET_FILE:audiocpp_espeak_pack> "${_espeak_build}/espeak-ng-data" "${_espeak_package}"
 diff --git a/include/engine/framework/core/llama_ggml_compat.h b/include/engine/framework/core/llama_ggml_compat.h
 new file mode 100644
-index 0000000..e4574bd
+index 0000000..acacd67
 --- /dev/null
 +++ b/include/engine/framework/core/llama_ggml_compat.h
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,256 @@
 +// SPDX-License-Identifier: AGPL-3.0-only
 +// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 +//
@@ -210,6 +210,16 @@ index 0000000..e4574bd
 +#define ggml_conv_1d_dw audiocpp_conv_1d_dw
 +#define ggml_conv_2d audiocpp_conv_2d
 +#define ggml_conv_3d audiocpp_conv_3d
++
++// llama.cpp's CUDA im2col aborts the server on BF16 columns, which the engine asks for itself (Fish Drama 3, Plapre).
++inline ggml_tensor * audiocpp_im2col(
++    ggml_context * ctx, ggml_tensor * a, ggml_tensor * b, int s0, int s1, int p0, int p1, int d0, int d1, bool is_2D,
++    ggml_type type) {
++    return type == GGML_TYPE_BF16
++        ? ggml_cast(ctx, ggml_im2col(ctx, a, b, s0, s1, p0, p1, d0, d1, is_2D, GGML_TYPE_F32), type)
++        : ggml_im2col(ctx, a, b, s0, s1, p0, p1, d0, d1, is_2D, type);
++}
++#define ggml_im2col audiocpp_im2col
 +
 +// Same call as external/ggml's; the llama.cpp ones take the number of state snapshots too.
 +inline ggml_tensor * ggml_ssm_scan(
