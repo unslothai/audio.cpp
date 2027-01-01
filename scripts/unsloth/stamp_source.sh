@@ -66,6 +66,10 @@ if [ -f "$ATTENTION_PROBE" ] && grep -q 'AUDIOCPP_CUDA_DRIVER_PROBE' "$ATTENTION
   git -C "$SRC" apply --check "$RUNTIME_PATCH"
   git -C "$SRC" apply "$RUNTIME_PATCH"
 fi
+# One graph for a whole clip: a long one needs a tensor that many Vulkan drivers refuse, and gigabytes on every card.
+if [ -f "$SRC/src/framework/codecs/mimi_decoder_runtime.cpp" ]; then
+  git -C "$SRC" apply "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/patches/long-clips.patch"
+fi
 # No cuFFT: only the NeuTTS / MioTTS / Plapre codecs used it, and every CUDA user paid for it.
 python3 "$(dirname "${BASH_SOURCE[0]}")/drop_cufft.py" "$SRC"
 python3 "$(dirname "${BASH_SOURCE[0]}")/fix_cuda_graph_update.py" "$SRC"

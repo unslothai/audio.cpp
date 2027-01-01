@@ -648,6 +648,13 @@ class PrebuiltScriptsTest(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("fix_cuda_graph_update", r.stderr)
+        mimi = cm / "src/framework/codecs/mimi_decoder_runtime.cpp"
+        mimi.parent.mkdir(parents=True, exist_ok=True)
+        mimi.write_text("// upstream moved on\n")
+        r = subprocess.run(["bash", str(HERE / "stamp_source.sh"), str(cm), COMMIT, "2026-09-24"],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("mimi_decoder_runtime.cpp", r.stderr)
         _, _, r = self._stamp_tree("stamp-none", None)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("could not find espeak_patch.cmake", r.stderr)

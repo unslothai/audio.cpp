@@ -1,0 +1,409 @@
+diff --git a/include/engine/framework/codecs/semantic_dac_vae_runtime.h b/include/engine/framework/codecs/semantic_dac_vae_runtime.h
+index 360c2cb2b..11f6ef49f 100644
+--- a/include/engine/framework/codecs/semantic_dac_vae_runtime.h
++++ b/include/engine/framework/codecs/semantic_dac_vae_runtime.h
+@@ -52,4 +52,11 @@ public:
+         int64_t stream_frames = 0);
+     // Zero disables chunking. Overlap is context on each side of a window.
++    // Whole, a clip needs up to 176 MiB per second, and from 17 s on a tensor of 2 GiB, the most that AMD's Vulkan driver
++    // for Windows allows. 192 frames keep every tensor below 1 GiB. Other backends have no such limit: 20 s at once.
++    static int64_t default_chunk_steps(core::BackendType backend) {
++        return backend == core::BackendType::Vulkan || backend == core::BackendType::WebGPU ? 192 : 500;
++    }
++    // The decoder and the encoder look at less than 8 frames on each side.
++    static constexpr int64_t kOverlapSteps = 8;
+     void set_encode_chunking(int64_t frames, int64_t overlap);
+     void set_decode_chunking(int64_t frames, int64_t overlap);
+diff --git a/include/engine/framework/modules/conv_modules.h b/include/engine/framework/modules/conv_modules.h
+index 1b8cedbb2..2483ee9aa 100644
+--- a/include/engine/framework/modules/conv_modules.h
++++ b/include/engine/framework/modules/conv_modules.h
+@@ -41,4 +41,8 @@ struct Conv1dWeights {
+ };
+ 
++// ggml_conv_1d for one sequence, in pieces along time on Vulkan where its im2col would be larger than a driver may allow.
++ggml_tensor * conv_1d_in_pieces(core::ModuleBuildContext & ctx, ggml_tensor * weight, ggml_tensor * input,
++    int stride, int padding, int dilation);
++
+ class Conv1dModule {
+ public:
+diff --git a/model_specs/irodori_tts.json b/model_specs/irodori_tts.json
+index f6ea2db09..0752bf27b 100644
+--- a/model_specs/irodori_tts.json
++++ b/model_specs/irodori_tts.json
+@@ -264,32 +264,30 @@
+         "name": "codec_decode_chunk_steps",
+         "type": "int",
+-        "description": "Decode the latent in windows of this many frames (25 per second) so the codec's activation memory stops growing with the output length; 0 decodes the whole sequence at once (default).",
++        "description": "Decode the latent in windows of this many frames (25 per second) so the codec's activation memory stops growing with the output length; 0 decodes the whole sequence at once. Default 192 with Vulkan, else 500.",
+         "required": false,
+-        "min": 0,
+-        "default": 0
++        "min": 0
+       },
+       {
+         "name": "codec_decode_overlap_steps",
+         "type": "int",
+-        "description": "Latent frames of context decoded on each side of a window and then discarded; default 16.",
++        "description": "Latent frames of context decoded on each side of a window and then discarded; default 8.",
+         "required": false,
+         "min": 0,
+-        "default": 16
++        "default": 8
+       },
+       {
+         "name": "codec_encode_chunk_steps",
+         "type": "int",
+-        "description": "Encode reference audio in windows of this many latent frames (25 per second) so the codec's activation memory stops growing with the reference length; 0 encodes the whole reference at once (default).",
++        "description": "Encode reference audio in windows of this many latent frames (25 per second) so the codec's activation memory stops growing with the reference length; 0 encodes the whole reference at once. Default 192 with Vulkan, else 500.",
+         "required": false,
+-        "min": 0,
+-        "default": 0
++        "min": 0
+       },
+       {
+         "name": "codec_encode_overlap_steps",
+         "type": "int",
+-        "description": "Latent frames of reference audio encoded as context on each side of a window and then discarded; default 16.",
++        "description": "Latent frames of reference audio encoded as context on each side of a window and then discarded; default 8.",
+         "required": false,
+         "min": 0,
+-        "default": 16
++        "default": 8
+       },
+       {
+diff --git a/model_specs/irodori_tts_v5.json b/model_specs/irodori_tts_v5.json
+index 5434b0bb9..f20175866 100644
+--- a/model_specs/irodori_tts_v5.json
++++ b/model_specs/irodori_tts_v5.json
+@@ -329,32 +329,30 @@
+         "name": "codec_decode_chunk_steps",
+         "type": "int",
+-        "description": "Decode the latent in windows of this many frames (25 per second) so the codec's activation memory stops growing with the output length; 0 decodes the whole sequence at once (default).",
++        "description": "Decode the latent in windows of this many frames (25 per second) so the codec's activation memory stops growing with the output length; 0 decodes the whole sequence at once. Default 192 with Vulkan, else 500.",
+         "required": false,
+-        "min": 0,
+-        "default": 0
++        "min": 0
+       },
+       {
+         "name": "codec_decode_overlap_steps",
+         "type": "int",
+-        "description": "Latent frames of context decoded on each side of a window and then discarded; default 16.",
++        "description": "Latent frames of context decoded on each side of a window and then discarded; default 8.",
+         "required": false,
+         "min": 0,
+-        "default": 16
++        "default": 8
+       },
+       {
+         "name": "codec_encode_chunk_steps",
+         "type": "int",
+-        "description": "Encode reference audio in windows of this many latent frames (25 per second) so the codec's activation memory stops growing with the reference length; 0 encodes the whole reference at once (default).",
++        "description": "Encode reference audio in windows of this many latent frames (25 per second) so the codec's activation memory stops growing with the reference length; 0 encodes the whole reference at once. Default 192 with Vulkan, else 500.",
+         "required": false,
+-        "min": 0,
+-        "default": 0
++        "min": 0
+       },
+       {
+         "name": "codec_encode_overlap_steps",
+         "type": "int",
+-        "description": "Latent frames of reference audio encoded as context on each side of a window and then discarded; default 16.",
++        "description": "Latent frames of reference audio encoded as context on each side of a window and then discarded; default 8.",
+         "required": false,
+         "min": 0,
+-        "default": 16
++        "default": 8
+       },
+       {
+diff --git a/src/framework/codecs/mimi_decoder_runtime.cpp b/src/framework/codecs/mimi_decoder_runtime.cpp
+index f0ac2fe40..b9d05a4e9 100644
+--- a/src/framework/codecs/mimi_decoder_runtime.cpp
++++ b/src/framework/codecs/mimi_decoder_runtime.cpp
+@@ -382,4 +382,9 @@ struct DecoderGraph {
+ } // namespace
+ 
++// The attention of one graph over n steps needs n * n values per head, 4 GiB for a minute: a clip of more than 20 s is
++// decoded in blocks of 10 s with carried state, which give the same sound.
++constexpr int64_t kWholeFrames = 250;
++constexpr int64_t kBlockFrames = 125;
++
+ struct MimiDecoderRuntime::Impl {
+     const core::ExecutionContext & execution;
+@@ -458,7 +463,16 @@ struct MimiDecoderRuntime::Impl {
+     }
+ 
++    // Latent frames [start, start + block) of a packed clip, zeros after its end.
++    std::vector<float> block_input(const std::vector<float> & packed, int64_t frames, int64_t start, int64_t block) const {
++        std::vector<float> input(static_cast<size_t>(config.latent_size * block), 0.0F);
++        for (int64_t c = 0; c < config.latent_size; ++c)
++            std::copy_n(packed.data() + c * frames + start, std::min(block, frames - start), input.data() + c * block);
++        return input;
++    }
++
+     std::vector<float> decode(const std::vector<float> & latents, int64_t frames, bool full) {
+         auto packed = pack(latents, frames);
+-        if (full && !execution.uses_host_graph_plan()) {
++        const bool host = execution.uses_host_graph_plan();
++        if (full && !host && frames <= kWholeFrames) {
+             // Offline full shape has one retained entry, independent of streams.
+             if (!full_graph || full_frames != frames) {
+@@ -472,13 +486,15 @@ struct MimiDecoderRuntime::Impl {
+             return full_graph->run(packed);
+         }
+-        if (full) {
++        if (full && host) {
+             const int64_t encoder_frames = frames * config.encoder_upsample_stride;
++            const int64_t front_latents = frames <= kWholeFrames ? frames : kBlockFrames;
++            const int64_t front_frames = front_latents * config.encoder_upsample_stride;
+             const auto arena = std::max({settings.conv_graph_context_bytes,
+                 settings.transformer_graph_context_bytes, settings.tail_graph_context_bytes});
+-            if (!full_front || full_front_frames != encoder_frames) {
++            if (!full_front || full_front_frames != front_frames) {
+                 full_front.reset();
+                 full_front = std::make_unique<DecoderGraph>(execution, config, weights, arena,
+-                    settings.log_prefix + ".full_front", encoder_frames, DecoderGraphMode::Front);
+-                full_front_frames = encoder_frames;
++                    settings.log_prefix + ".full_front", front_frames, DecoderGraphMode::Front);
++                full_front_frames = front_frames;
+             }
+             if (!full_tail_prefix) full_tail_prefix = std::make_unique<DecoderGraph>(execution, config, weights, arena,
+@@ -487,5 +503,12 @@ struct MimiDecoderRuntime::Impl {
+                 settings.log_prefix + ".tail_final", settings.final_stage_chunk_frames, DecoderGraphMode::TailFinal);
+             full_front->reset(); full_tail_prefix->reset(); full_tail_final->reset();
+-            const auto transformed = full_front->run(packed);
++            std::vector<float> transformed(static_cast<size_t>(config.hidden_size * encoder_frames));
++            for (int64_t start = 0; start < frames; start += front_latents) {
++                const auto part = full_front->run(block_input(packed, frames, start, front_latents));
++                const int64_t at = start * config.encoder_upsample_stride;
++                for (int64_t c = 0; c < config.hidden_size; ++c)
++                    std::copy_n(part.data() + c * front_frames, std::min(front_frames, encoder_frames - at),
++                        transformed.data() + c * encoder_frames + at);
++            }
+             std::vector<float> pcm;
+             const int64_t channels = weights.seanet.stages.back().upsample.weight.shape.dims[0];
+@@ -527,5 +550,6 @@ struct MimiDecoderRuntime::Impl {
+         // history on the padded final block; only valid PCM escapes the call.
+         std::vector<float> pcm;
+-        const int64_t block = settings.offline_block_frames;
++        const int64_t block = full ? kBlockFrames : settings.offline_block_frames;
++        if (!offline_block_graph || offline_block_graph->frames != block * config.encoder_upsample_stride) offline_block_graph.reset();
+         if (!offline_block_graph) offline_block_graph = std::make_unique<DecoderGraph>(execution, config, weights,
+             std::max({settings.conv_graph_context_bytes, settings.transformer_graph_context_bytes, settings.tail_graph_context_bytes}),
+@@ -535,8 +559,5 @@ struct MimiDecoderRuntime::Impl {
+         for (int64_t start = 0; start < frames; start += block) {
+             const int64_t count = std::min(block, frames - start);
+-            std::vector<float> input(static_cast<size_t>(config.latent_size * block), 0.0F);
+-            for (int64_t c = 0; c < config.latent_size; ++c)
+-                std::copy_n(packed.data() + c * frames + start, count, input.data() + c * block);
+-            auto x = decoder.run(input);
++            auto x = decoder.run(block_input(packed, frames, start, block));
+             const auto valid_samples = x.size() / static_cast<size_t>(block) * static_cast<size_t>(count);
+             pcm.insert(pcm.end(), x.begin(), x.begin() + static_cast<ptrdiff_t>(valid_samples));
+diff --git a/src/framework/codecs/semantic_dac_vae_runtime.cpp b/src/framework/codecs/semantic_dac_vae_runtime.cpp
+index 0bce58672..0d312e2f6 100644
+--- a/src/framework/codecs/semantic_dac_vae_runtime.cpp
++++ b/src/framework/codecs/semantic_dac_vae_runtime.cpp
+@@ -452,5 +452,5 @@ public:
+       throw std::invalid_argument("Semantic DACVAE decode requires positive frames, matching latents and non-negative trim/stream sizes");
+     }
+-    const int64_t chunk_steps = stream_frames > 0 ? stream_frames : decode_chunk_steps_;
++    const int64_t chunk_steps = stream_frames > 0 ? stream_frames : even_chunk(latent_steps, decode_chunk_steps_, decode_overlap_steps_);
+     const int64_t window = std::min(latent_steps, chunk_steps + 2 * decode_overlap_steps_);
+     if (chunk_steps > 0 && (stream_frames > 0 || latent_steps > window)) {
+@@ -499,4 +499,11 @@ public:
+ 
+ private:
++  // Equal windows instead of a full one for a short rest.
++  static int64_t even_chunk(int64_t total, int64_t chunk, int64_t overlap) {
++    if (chunk <= 0 || total <= chunk + 2 * overlap) return chunk;
++    const int64_t count = (total + chunk - 1) / chunk;
++    return (total + count - 1) / count;
++  }
++
+   // The encoder and decoder are convolutions, Snake and tanh only, so a latent
+   // frame and the audio around it depend on each other only within a few
+@@ -614,7 +621,7 @@ private:
+ 
+   int64_t decode_chunk_steps_ = 0;
+-  int64_t decode_overlap_steps_ = 16;
++  int64_t decode_overlap_steps_ = SemanticDacVaeRuntime::kOverlapSteps;
+   int64_t encode_chunk_steps_ = 0;
+-  int64_t encode_overlap_steps_ = 16;
++  int64_t encode_overlap_steps_ = SemanticDacVaeRuntime::kOverlapSteps;
+ 
+   class EncodeGraph {
+diff --git a/src/framework/core/backend.cpp b/src/framework/core/backend.cpp
+index 16228c3ac..0b5ba4497 100644
+--- a/src/framework/core/backend.cpp
++++ b/src/framework/core/backend.cpp
+@@ -889,4 +889,7 @@ void validate_backend_graph_supported(ggml_backend_t backend, ggml_cgraph * grap
+                 op_name += ggml_unary_op_name(ggml_get_unary_op(node));
+             }
++            size_t largest = ggml_nbytes(node);
++            for (const auto * source : node->src) if (source != nullptr) largest = std::max(largest, ggml_nbytes(source));
++            const bool too_large = largest >= (size_t{1} << 30);
+             throw std::runtime_error(
+                 std::string(graph_label) +
+@@ -897,5 +900,7 @@ void validate_backend_graph_supported(ggml_backend_t backend, ggml_cgraph * grap
+                 " tensor '" +
+                 (node->name[0] != '\0' ? node->name : "<unnamed>") +
+-                "'");
++                "'" +
++                (too_large ? ": it needs " + std::to_string(largest >> 20) + " MiB in one piece, which this graphics driver "
++                    "may not allow. Use a shorter text or recording, or run the model on the processor." : ""));
+         }
+     }
+diff --git a/src/framework/modules/conv_modules.cpp b/src/framework/modules/conv_modules.cpp
+index a71d50673..41fb18537 100644
+--- a/src/framework/modules/conv_modules.cpp
++++ b/src/framework/modules/conv_modules.cpp
+@@ -7,4 +7,5 @@
+ #include "engine/framework/modules/structural_modules.h"
+ 
++#include <algorithm>
+ #include <limits>
+ #include <new>
+@@ -203,4 +204,7 @@ core::TensorValue swap_conv1d_axes(core::ModuleBuildContext & ctx, const core::T
+ }
+ 
++// One im2col of a long clip takes gigabytes, more than many Vulkan drivers allow for a tensor.
++constexpr int64_t kMaxColumnBytes = int64_t{1} << 30;
++
+ bool is_conv1d_pertap_fast_path_eligible(
+     const core::ModuleBuildContext & ctx,
+@@ -617,11 +621,6 @@ core::TensorValue Conv1dModule::build(
+     } else if (input.shape.dims[0] == 1) {
+         output = core::wrap_tensor(
+-            ggml_conv_1d(
+-                ctx.ggml,
+-                weight_contiguous.tensor,
+-                input_contiguous.tensor,
+-                config_.stride,
+-                config_.padding,
+-                config_.dilation),
++            conv_1d_in_pieces(ctx, weight_contiguous.tensor, input_contiguous.tensor,
++                config_.stride, config_.padding, config_.dilation),
+             output_shape,
+             GGML_TYPE_F32);
+@@ -635,11 +634,6 @@ core::TensorValue Conv1dModule::build(
+                 input.shape.dims[2]);
+             auto batch_output = core::wrap_tensor(
+-                ggml_conv_1d(
+-                    ctx.ggml,
+-                    weight_contiguous.tensor,
+-                    matrix_input.tensor,
+-                    config_.stride,
+-                    config_.padding,
+-                    config_.dilation),
++                conv_1d_in_pieces(ctx, weight_contiguous.tensor, matrix_input.tensor,
++                config_.stride, config_.padding, config_.dilation),
+                 core::TensorShape::from_dims({1, config_.out_channels, output_shape.dims[2]}),
+                 GGML_TYPE_F32);
+@@ -694,4 +688,29 @@ const core::ModuleSchema & Conv1dModule::static_schema() noexcept {
+ }
+ 
++ggml_tensor * conv_1d_in_pieces(core::ModuleBuildContext & ctx, ggml_tensor * weight, ggml_tensor * input,
++    int stride, int padding, int dilation) {
++    auto * g = ctx.ggml;
++    const int64_t reach = dilation * (weight->ne[0] - 1) + 1;
++    const int64_t frames = (input->ne[0] + 2 * padding - reach) / stride + 1;
++    const int64_t most = std::max<int64_t>(1,
++        kMaxColumnBytes / (weight->ne[0] * weight->ne[1] * static_cast<int64_t>(ggml_type_size(weight->type))));
++    if (ctx.backend_type != core::BackendType::Vulkan || frames <= most)
++        return ggml_conv_1d(g, weight, input, stride, padding, dilation);
++    ggml_tensor * output = nullptr;
++    for (int64_t first = 0; first < frames; first += most) {
++        // The input of these output frames; what lies outside of the clip is padding.
++        const int64_t begin = first * stride - padding;
++        const int64_t end = (std::min(first + most, frames) - 1) * stride - padding + reach;
++        const int64_t from = std::max<int64_t>(begin, 0);
++        const int64_t to = std::min(end, input->ne[0]);
++        auto * piece = ggml_cont(g, ggml_view_2d(g, input, to - from, input->ne[1], input->nb[1], from * input->nb[0]));
++        if (from > begin || end > to)
++            piece = ggml_pad_ext(g, piece, static_cast<int>(from - begin), static_cast<int>(end - to), 0, 0, 0, 0, 0, 0);
++        piece = ggml_conv_1d(g, weight, piece, stride, 0, dilation);
++        output = output ? ggml_concat(g, output, piece, 0) : piece;
++    }
++    return output;
++}
++
+ Conv2dModule::Conv2dModule(Conv2dConfig config) : config_(config) {
+     if (config_.in_channels <= 0 || config_.out_channels <= 0 || config_.kernel_height <= 0 || config_.kernel_width <= 0) {
+@@ -770,5 +789,9 @@ core::TensorValue Conv2dModule::build(
+     const auto height = output_shape.dims[2];
+     const auto width = output_shape.dims[3];
+-    const bool implicit = uses_implicit_gemm(ctx.backend_type, input.type, weights.weight.type);
++    const bool large_columns = ctx.backend_type == core::BackendType::Vulkan && config_.impl != Conv2dImpl::Direct &&
++        (weights.weight.type == GGML_TYPE_F32 || weights.weight.type == GGML_TYPE_F16) &&
++        weights.weight.shape.num_elements() / config_.out_channels * input.shape.dims[0] * height * width *
++            static_cast<int64_t>(ggml_type_size(weights.weight.type)) > kMaxColumnBytes;
++    const bool implicit = large_columns || uses_implicit_gemm(ctx.backend_type, input.type, weights.weight.type);
+     if (implicit && ctx.backend_type != core::BackendType::Vulkan) {
+         const bool cuda_hip = core::uses_ggml_cuda_or_hip_backend(ctx.backend_type);
+diff --git a/src/models/ace_step/vae_decoder.cpp b/src/models/ace_step/vae_decoder.cpp
+index e81bd4e21..a5b8deaee 100644
+--- a/src/models/ace_step/vae_decoder.cpp
++++ b/src/models/ace_step/vae_decoder.cpp
+@@ -404,6 +404,6 @@ core::TensorValue build_conv1d(
+     for (int64_t batch_index = 0; batch_index < input.shape.dims[0]; ++batch_index) {
+         const auto batch_input = view_batch_matrix(ctx, input_contiguous, batch_index, in_channels, input.shape.dims[2]);
+-        auto * batch_output = ggml_conv_1d(
+-            ctx.ggml,
++        auto * batch_output = modules::conv_1d_in_pieces(
++            ctx,
+             weight_contiguous.tensor,
+             batch_input.tensor,
+diff --git a/src/models/irodori_tts/session.cpp b/src/models/irodori_tts/session.cpp
+index 7baf541f0..2345d34ab 100644
+--- a/src/models/irodori_tts/session.cpp
++++ b/src/models/irodori_tts/session.cpp
+@@ -623,18 +623,22 @@ IrodoriTTSSession::IrodoriTTSSession(
+       assets_, *codec_execution, codec_graph_arena_bytes_,
+       codec_weight_context_bytes_, codec_weight_storage_type_);
++  const int64_t chunk_steps =
++      codecs::SemanticDacVaeRuntime::default_chunk_steps(codec_execution->backend_type());
++  constexpr int64_t overlap_steps =
++      codecs::SemanticDacVaeRuntime::kOverlapSteps;
+   codec_->set_decode_chunking(
+       runtime::parse_i64_option(this->options().options,
+                                 {"irodori_tts.codec_decode_chunk_steps"})
+-          .value_or(0),
++          .value_or(chunk_steps),
+       runtime::parse_i64_option(this->options().options,
+                                 {"irodori_tts.codec_decode_overlap_steps"})
+-          .value_or(16));
++          .value_or(overlap_steps));
+   codec_->set_encode_chunking(
+       runtime::parse_i64_option(this->options().options,
+                                 {"irodori_tts.codec_encode_chunk_steps"})
+-          .value_or(0),
++          .value_or(chunk_steps),
+       runtime::parse_i64_option(this->options().options,
+                                 {"irodori_tts.codec_encode_overlap_steps"})
+-          .value_or(16));
++          .value_or(overlap_steps));
+   assets_->model_weights->release_storage();
+   assets_->codec_weights->release_storage();
+diff --git a/src/models/irodori_tts_v5/session.cpp b/src/models/irodori_tts_v5/session.cpp
+index d1a1aa5eb..d99867272 100644
+--- a/src/models/irodori_tts_v5/session.cpp
++++ b/src/models/irodori_tts_v5/session.cpp
+@@ -327,10 +327,12 @@ public:
+             assets_->codec_weights, *codec_execution, assets_->codec,
+             codecs::SemanticDacVaeRuntimeOptions{codec_arena, codec_weights, codec_weight_type});
++        const int64_t chunk_steps = codecs::SemanticDacVaeRuntime::default_chunk_steps(codec_execution->backend_type());
++        constexpr int64_t overlap_steps = codecs::SemanticDacVaeRuntime::kOverlapSteps;
+         codec_->set_decode_chunking(
+-            runtime::parse_i64_option(values, {"irodori_tts_v5.codec_decode_chunk_steps"}).value_or(0),
+-            runtime::parse_i64_option(values, {"irodori_tts_v5.codec_decode_overlap_steps"}).value_or(16));
++            runtime::parse_i64_option(values, {"irodori_tts_v5.codec_decode_chunk_steps"}).value_or(chunk_steps),
++            runtime::parse_i64_option(values, {"irodori_tts_v5.codec_decode_overlap_steps"}).value_or(overlap_steps));
+         codec_->set_encode_chunking(
+-            runtime::parse_i64_option(values, {"irodori_tts_v5.codec_encode_chunk_steps"}).value_or(0),
+-            runtime::parse_i64_option(values, {"irodori_tts_v5.codec_encode_overlap_steps"}).value_or(16));
++            runtime::parse_i64_option(values, {"irodori_tts_v5.codec_encode_chunk_steps"}).value_or(chunk_steps),
++            runtime::parse_i64_option(values, {"irodori_tts_v5.codec_encode_overlap_steps"}).value_or(overlap_steps));
+         assets_->model_weights->release_storage();
+         assets_->codec_weights->release_storage();
