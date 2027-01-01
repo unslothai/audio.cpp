@@ -20,6 +20,8 @@ DATE="${3:?commit date}"
 printf '%s' "$COMMIT" | grep -qE '^[0-9a-f]{40}$' || { echo "refusing commit '$COMMIT'" >&2; exit 1; }
 printf '%s' "$DATE" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' || { echo "refusing date '$DATE'" >&2; exit 1; }
 SHORT="${COMMIT:0:7}"
+# Inside another checkout `git apply` would skip every file of a patch and still succeed.
+GIT_CEILING_DIRECTORIES="$(cd "$SRC/.." && pwd -P)"; export GIT_CEILING_DIRECTORIES
 CM="$SRC/CMakeLists.txt"
 [ -f "$CM" ] || { echo "no CMakeLists.txt in $SRC" >&2; exit 1; }
 

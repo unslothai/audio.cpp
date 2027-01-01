@@ -118,7 +118,7 @@ index 5434b0bb9..f20175866 100644
        },
        {
 diff --git a/src/framework/codecs/mimi_decoder_runtime.cpp b/src/framework/codecs/mimi_decoder_runtime.cpp
-index f0ac2fe40..b9d05a4e9 100644
+index f0ac2fe40..154216803 100644
 --- a/src/framework/codecs/mimi_decoder_runtime.cpp
 +++ b/src/framework/codecs/mimi_decoder_runtime.cpp
 @@ -382,4 +382,9 @@ struct DecoderGraph {
@@ -131,7 +131,7 @@ index f0ac2fe40..b9d05a4e9 100644
 +
  struct MimiDecoderRuntime::Impl {
      const core::ExecutionContext & execution;
-@@ -458,7 +463,16 @@ struct MimiDecoderRuntime::Impl {
+@@ -458,8 +463,18 @@ struct MimiDecoderRuntime::Impl {
      }
  
 +    // Latent frames [start, start + block) of a packed clip, zeros after its end.
@@ -148,8 +148,10 @@ index f0ac2fe40..b9d05a4e9 100644
 +        const bool host = execution.uses_host_graph_plan();
 +        if (full && !host && frames <= kWholeFrames) {
              // Offline full shape has one retained entry, independent of streams.
++            offline_block_graph.reset();
              if (!full_graph || full_frames != frames) {
-@@ -472,13 +486,15 @@ struct MimiDecoderRuntime::Impl {
+                 full_graph.reset();
+@@ -472,13 +487,15 @@ struct MimiDecoderRuntime::Impl {
              return full_graph->run(packed);
          }
 -        if (full) {
@@ -169,7 +171,7 @@ index f0ac2fe40..b9d05a4e9 100644
 +                full_front_frames = front_frames;
              }
              if (!full_tail_prefix) full_tail_prefix = std::make_unique<DecoderGraph>(execution, config, weights, arena,
-@@ -487,5 +503,12 @@ struct MimiDecoderRuntime::Impl {
+@@ -487,5 +504,12 @@ struct MimiDecoderRuntime::Impl {
                  settings.log_prefix + ".tail_final", settings.final_stage_chunk_frames, DecoderGraphMode::TailFinal);
              full_front->reset(); full_tail_prefix->reset(); full_tail_final->reset();
 -            const auto transformed = full_front->run(packed);
@@ -183,15 +185,16 @@ index f0ac2fe40..b9d05a4e9 100644
 +            }
              std::vector<float> pcm;
              const int64_t channels = weights.seanet.stages.back().upsample.weight.shape.dims[0];
-@@ -527,5 +550,6 @@ struct MimiDecoderRuntime::Impl {
+@@ -527,5 +551,7 @@ struct MimiDecoderRuntime::Impl {
          // history on the padded final block; only valid PCM escapes the call.
          std::vector<float> pcm;
 -        const int64_t block = settings.offline_block_frames;
 +        const int64_t block = full ? kBlockFrames : settings.offline_block_frames;
++        if (full) { full_graph.reset(); full_frames = 0; }
 +        if (!offline_block_graph || offline_block_graph->frames != block * config.encoder_upsample_stride) offline_block_graph.reset();
          if (!offline_block_graph) offline_block_graph = std::make_unique<DecoderGraph>(execution, config, weights,
              std::max({settings.conv_graph_context_bytes, settings.transformer_graph_context_bytes, settings.tail_graph_context_bytes}),
-@@ -535,8 +559,5 @@ struct MimiDecoderRuntime::Impl {
+@@ -535,8 +561,5 @@ struct MimiDecoderRuntime::Impl {
          for (int64_t start = 0; start < frames; start += block) {
              const int64_t count = std::min(block, frames - start);
 -            std::vector<float> input(static_cast<size_t>(config.latent_size * block), 0.0F);

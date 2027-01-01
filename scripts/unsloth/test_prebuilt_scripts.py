@@ -648,6 +648,8 @@ class PrebuiltScriptsTest(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("fix_cuda_graph_update", r.stderr)
+        # A tree inside another checkout: the patch must not be skipped.
+        subprocess.run(["git", "init", "-q", str(self.tmp)], check=True)
         mimi = cm / "src/framework/codecs/mimi_decoder_runtime.cpp"
         mimi.parent.mkdir(parents=True, exist_ok=True)
         mimi.write_text("// upstream moved on\n")
