@@ -81,6 +81,7 @@ The bundle includes that exact patch with the eSpeak source and license notices.
 The export also applies a narrow CUDA capability-probe patch: it queries the
 already-linked CUDA runtime, preserving Volta attention gating without requiring
 a driver-library import when ggml is built with `NO_VMM` for CPU fallback.
+`patches/long-clips.patch` lets long speech be decoded in pieces (unslothai/unsloth#29454); drop it once upstream has it.
 
 Publication is **atomic**: the release is created as a draft (invisible to the
 anonymous API the installer reads), every asset is uploaded, then it is flipped
